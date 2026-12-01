@@ -1,0 +1,7 @@
+{
+  "schema": "SCHEMA_NAME",
+  "table": "TABLE_NAME",
+  "primaryKey": {
+    "NM_COLUNA_PRIMARY_KEY": VALOR_PRIMARY_KEY
+  }
+}

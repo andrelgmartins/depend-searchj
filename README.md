@@ -1,0 +1,72 @@
+# Depend Search
+
+Localiza, no Oracle, as linhas que dependem de uma PK e gera arquivos para análise e carga em outra base com a mesma estrutura. Java e Python usam os mesmos parâmetros e convenções de saída. Os exemplos usam o Oracle Lab Migration, compartilhado com o Data Comparator e o Id Adjuster.
+
+## Executar
+
+Os comandos partem da pasta que contém este README. Rode em um terminal para informar a senha ou o código RADIUS sem eco.
+
+**Java 21 ou superior, com Maven**
+
+```sh
+cd javacode
+mvn package
+java -jar target/depend-search-0.1.0.jar --config config/conexoes.json --root config/raiz-pedido.json
+```
+
+Para usar o JAR incluído no pacote, rode o mesmo comando com `depend-search-0.1.0.jar` na pasta `javacode`.
+
+**Python 3.10 ou superior**
+
+```sh
+cd pycode
+python -m pip install -r requirements.txt
+python -m depend_search --config config/conexoes.json --root config/raiz-pedido.json
+```
+
+Os arquivos de conexão e de raiz ficam em `javacode/config/` e `pycode/config/`. Os JSONs de conexão incluídos usam `"output_directory": "../saida"`, relativo à pasta do JSON. Assim, o Java grava em `javacode/saida/` e o Python em `pycode/saida/`. Os dois comandos aceitam `--output pasta` para definir outro diretório.
+
+O formato de conexão é o do Data Comparator. Pode usar o JSON existente, inclusive com `target` e `workbook`, pois só o perfil `source` é usado. O perfil aceita `dsn` ou `host`, `port` e `service_name`. O JSON da raiz informa `table` e `primaryKey`, com todas as colunas da PK. Sem `schema`, usa o esquema do perfil `source`. Para chaves grandes, valores numéricos também podem ser fornecidos como texto decimal. Datas usam texto ISO sem fuso, e RAW usa hexadecimal.
+
+Para RADIUS, configure `oracle_authentication` como `radius`. O Python usa Thick com Oracle Client e `oracle_config_dir`, conforme o Comparator. No Java, o padrão é Thin com RADIUS configurado na conexão JDBC. Para OCI, informe `oracle_mode: thick` e configure as bibliotecas do Oracle Client e o perfil Oracle Net. `oracle_config_dir` e, no Python, `oracle_client_lib_dir` aceitam caminhos relativos ao JSON.
+
+## Saída
+
+Cada execução cria uma pasta com timestamp como `2026-11-30_18h05m42s_123456`. O mesmo timestamp aparece após `__` nos cinco arquivos.
+
+| Arquivo | Conteúdo |
+|---|---|
+| `DEPENDENCIAS__*.csv` | Uma linha por vínculo distinto pai–FK–filho, com as duas PKs, suas colunas e valores, profundidade, `SELECT` e `INSERT`. CSV UTF-8 com BOM, separado por ponto e vírgula, com campos SQL que podem ocupar várias linhas. Os valores das chaves são listas JSON de textos em ordem da PK, mantendo a precisão dos números. |
+| `INSERTS__*.sql` | Um comando por registro distinto, com os IDs da origem e SQL para SQL*Plus ou SQLcl. Um CLOB com conteúdo usa um bloco PL/SQL. |
+| `DESABILITAR_FKS__*.sql` | Desabilita as FKs habilitadas nas tabelas que recebem inserts, incluindo as que apontam para tabelas fora da exportação. |
+| `RESTAURAR_FKS__*.sql` | Restaura as mesmas FKs com `ENABLE VALIDATE` ou `ENABLE NOVALIDATE`, de acordo com a origem. |
+| `LOG__*.txt` | Início, raiz, tabelas ignoradas por falta de PK, contagem de registros e vínculos, profundidade máxima e eventual erro. Pastas terminadas em `.incompleto` contêm os arquivos parciais de execuções com erro. |
+
+A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pareia colunas compostas pela posição no dicionário e considera os esquemas visíveis para a conta. Uma tabela filha sem PK é registrada e fica fora da travessia. A busca usa uma sessão somente leitura e considera profundidade como a menor distância até o pai mais um salto pela FK registrada. Cada registro é expandido uma vez. Em ciclos, o CSV preserva o vínculo que fecha o ciclo. Quando ele aponta para a raiz, a célula do `INSERT` fica vazia porque a raiz está fora da carga.
+
+## Aplicar no destino
+
+1. Revise o `INSERTS__*.sql` e ajuste tanto os IDs das PKs quanto as referências de FK correspondentes. Verifique as referências a pais que já devem existir no destino, inclusive à raiz. Os scripts de FK usam o estado da origem como referência. Se algum estado foi alterado no destino, revise os dois scripts de FK.
+2. No SQL*Plus ou SQLcl conectado ao destino, execute `@DESABILITAR_FKS__<timestamp>.sql`, depois `@INSERTS__<timestamp>.sql`. Desabilitar FKs permite carregar os registros em qualquer ordem quanto a esses vínculos.
+3. Confira a carga e execute `COMMIT` ou `ROLLBACK` antes de rodar `@RESTAURAR_FKS__<timestamp>.sql`. A restauração em modo `VALIDATE` exige que os pais referenciados existam. O Oracle confirma implicitamente transações ao executar DDL, e uma falha em um DDL deixa aplicados os DDLs anteriores.
+
+Para executar um `SELECT` copiado do CSV em SQL*Plus ou SQLcl, use as configurações de sessão dos scripts gerados, incluindo `SET DEFINE OFF` para chaves que contêm `&`. Use um cliente configurado para UTF-8.
+
+O gerador segue os tipos do Comparator, incluindo CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. A presença de um tipo fora desse conjunto ou de uma coluna `IDENTITY GENERATED ALWAYS` em um registro exportado interrompe a geração com erro. As consultas são feitas por registro pai e FK, e o tamanho da saída cresce com o número de vínculos e o conteúdo dos registros.
+
+## Laboratório compartilhado
+
+Suba o projeto **Oracle Lab Migration** e espere o serviço Oracle ficar saudável. O exemplo conecta como `IDALAB` a `127.0.0.1:1521/IDASOURCE`. O destino é `IDATARGET`, com o mesmo esquema. Para compartilhar a configuração do laboratório, passe o caminho do `conexoes-comparator.json` em `--config`. Para gravar os resultados na pasta da versão em uso, passe também `--output saida` ao executar de `javacode` ou `pycode`.
+
+Na carga inicial do laboratório, antes de rodar o Id Adjuster:
+
+| Arquivo em `config/` | Raiz | Registros | Vínculos | Maior profundidade |
+|---|---|---:|---:|---:|
+| `raiz-pedido.json` | `PEDIDO_COMPRA(1008)` | 30 | 34 | 4 |
+| `raiz-item-pedido.json` | `ITEM_PEDIDO(1008, 1)` | 10 | 10 | 3 |
+
+Na busca pelo pedido, os quatro registros de `ITEM_RECEBIMENTO` aparecem duas vezes no CSV, pela FK de `ITEM_PEDIDO` e pela FK de `RECEBIMENTO`. Cada um tem um único comando em `INSERTS__*.sql`. Com as FKs do laboratório habilitadas, cada um dos dois scripts de FK do pedido contém 14 comandos.
+
+Depois de aplicar na origem o deslocamento de `100000` do roteiro do Id Adjuster, use `raiz-pedido-apos-ajuste.json`, com a chave `101008`. Para repetir a busca pela chave composta, use `PEDI_ID_PEDIDO = 101008` e `NR_ITEM = 1`. O deslocamento preserva os vínculos, portanto as contagens esperadas são as mesmas.
+
+Na carga inicial, o pedido `1008` em `IDATARGET` pertence a outro pedido, de código `T-PC-8`. Para testar a carga dos dependentes após o ajuste, garanta que o pedido correto e os demais pais referenciados fora da exportação já existam no destino e que os descendentes a inserir ainda estejam ausentes. Aplicar toda a saída da segunda comparação antes desse teste já carregaria esses descendentes.
