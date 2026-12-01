@@ -52,7 +52,11 @@ A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pa
 
 Para executar um `SELECT` copiado do CSV em SQL*Plus ou SQLcl, use as configurações de sessão dos scripts gerados, incluindo `SET DEFINE OFF` para chaves que contêm `&`. Use um cliente configurado para UTF-8.
 
-O gerador segue os tipos do Comparator, incluindo CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. A presença de um tipo fora desse conjunto ou de uma coluna `IDENTITY GENERATED ALWAYS` em um registro exportado interrompe a geração com erro. As consultas são feitas por registro pai e FK, e o tamanho da saída cresce com o número de vínculos e o conteúdo dos registros.
+O gerador segue os tipos do Comparator, incluindo CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de tipo sem suporte, como `SDO_GEOMETRY`, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
+
+Se a coluna for obrigatória e não tiver valor padrão, ou se o `INSERT` não puder preservar uma coluna `IDENTITY GENERATED ALWAYS` ou um nulo com `DEFAULT ON NULL`, o log registra `INSERT_PENDENTE` com a PK. O CSV mantém o vínculo e o `SELECT`, com `sql_insert` vazio. A busca continua pelos dependentes desse registro. Antes de aplicar a carga, resolva os registros pendentes no destino para que seus dependentes tenham as referências necessárias.
+
+Uma tabela filha cuja PK tenha tipo sem suporte é registrada como `PK_SEM_SUPORTE` e fica fora da travessia. Se a PK da própria raiz tiver tipo sem suporte, a busca termina com erro. As consultas são feitas por registro pai e FK, e o tamanho da saída cresce com o número de vínculos e o conteúdo dos registros.
 
 ## Laboratório compartilhado
 

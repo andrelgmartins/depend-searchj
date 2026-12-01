@@ -80,8 +80,8 @@ final class Search {
 
     @FunctionalInterface
     interface Export {
-        void row(Table parent, List<Object> parentKey, Table child, List<Object> childKey,
-                 Object[] row, String fk, int depth, boolean first) throws IOException;
+        boolean row(Table parent, List<Object> parentKey, Table child, List<Object> childKey,
+                    Object[] row, String fk, int depth, boolean first) throws IOException;
     }
 
     private final Connection connection;
@@ -97,7 +97,7 @@ final class Search {
         this.log = log;
     }
 
-    Table table(Name name) throws SQLException, IOException {
+    Table table(Name name, boolean root) throws SQLException, IOException {
         if (tables.containsKey(name)) {
             return tables.get(name);
         }
@@ -121,8 +121,17 @@ final class Search {
         var keys = new ArrayList<Oracle.Column>();
         for (String column : names) {
             Oracle.Column key = metadata.get(column);
-            if (key == null || UNSUPPORTED_KEYS.contains(key.type()) || !Oracle.SUPPORTED_TYPES.contains(key.type())) {
-                throw new IllegalArgumentException("Coluna sem suporte na PK: " + name.sql() + "." + column);
+            if (key == null) {
+                throw new IllegalArgumentException("Metadados incompletos para a PK de " + name.sql() + ".");
+            }
+            if (UNSUPPORTED_KEYS.contains(key.type()) || !Oracle.SUPPORTED_TYPES.contains(key.type())) {
+                String detail = name.sql() + "." + column + " tipo=" + key.type();
+                if (root) {
+                    throw new IllegalArgumentException("Coluna sem suporte na PK da raiz: " + detail);
+                }
+                log.line("PK_SEM_SUPORTE " + detail);
+                tables.put(name, null);
+                return null;
             }
             keys.add(key);
         }
@@ -132,6 +141,9 @@ final class Search {
                 continue;
             }
             Config.identifier(column.name());
+            if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
+                log.line("COLUNA_SEM_SUPORTE " + name.sql() + "." + column.name() + " tipo=" + column.type());
+            }
             fields.add(column);
         }
         var result = new Table(name, pk, keys, fields, keys.stream().map(fields::indexOf).toList());
@@ -197,7 +209,7 @@ final class Search {
             int depth = current.depth() + 1;
             for (var entry : references(parent).entrySet()) {
                 ForeignKey fk = entry.getKey();
-                Table child = table(fk.child());
+                Table child = table(fk.child(), false);
                 if (child == null) {
                     continue;
                 }
@@ -224,9 +236,10 @@ final class Search {
                         boolean first = visited.add(new Node(child.name(), childKey));
                         if (first) {
                             pending.add(new Pending(child, childKey, depth));
+                        }
+                        if (export.row(parent, current.key(), child, childKey, values, fk.name(), depth, first)) {
                             loaded.add(child.name());
                         }
-                        export.row(parent, current.key(), child, childKey, values, fk.name(), depth, first);
                         links++;
                         maxDepth = Math.max(maxDepth, depth);
                     }

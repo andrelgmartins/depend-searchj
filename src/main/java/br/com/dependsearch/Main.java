@@ -73,7 +73,7 @@ public final class Main {
                 Oracle.startSnapshot(connection);
                 var search = new Search(connection, config.batchSize(), log);
                 var name = new Search.Name(request.schema(), request.table());
-                var root = search.table(name);
+                var root = search.table(name, true);
                 if (root == null) {
                     throw new IllegalArgumentException("Tabela raiz sem PK visível: " + name.sql() + ".");
                 }
@@ -89,15 +89,28 @@ public final class Main {
                     totals = search.traversal(root, rootKey, (parent, parentKey, child, childKey, row, fk,
                                                                depth, first) -> {
                         boolean closesOnRoot = child.name().equals(name) && childKey.equals(rootKey);
-                        String insert = closesOnRoot ? "" : insert(child, row);
+                        String childValues = json(Search.keyValues(childKey));
+                        String insert = "";
+                        if (!closesOnRoot) {
+                            try {
+                                insert = insert(child, row);
+                            } catch (InsertUnavailable error) {
+                                if (first) {
+                                    log.line("INSERT_PENDENTE " + child.name().sql() + " pk=" + childValues
+                                            + " motivo=" + error.getMessage());
+                                }
+                            }
+                        }
                         csv.row(child.name().schema(), child.name().table(), child.pk(),
-                                json(Search.columnNames(child)), json(Search.keyValues(childKey)), fk,
+                                json(Search.columnNames(child)), childValues, fk,
                                 parent.name().schema(), parent.name().table(), parent.pk(),
                                 json(Search.columnNames(parent)), json(Search.keyValues(parentKey)),
                                 depth, Search.selectSql(child, childKey), insert);
-                        if (first) {
+                        if (first && !insert.isEmpty()) {
                             load.write(insert + "\n\n");
+                            return true;
                         }
+                        return false;
                     });
                     search.ddl(disable, restore);
                 }
@@ -116,7 +129,13 @@ public final class Main {
         }
     }
 
-    private static String insert(Search.Table child, Object[] row) throws IOException {
+    private static final class InsertUnavailable extends Exception {
+        InsertUnavailable(String message) {
+            super(message);
+        }
+    }
+
+    private static String insert(Search.Table child, Object[] row) throws IOException, InsertUnavailable {
         var fields = new ArrayList<SqlScript.Field>();
         for (int i = 0; i < row.length; i++) {
             var column = child.fields().get(i);
@@ -124,16 +143,23 @@ public final class Main {
                 continue;
             }
             String field = child.name().sql() + "." + column.name();
-            if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
-                throw new IllegalArgumentException("Tipo sem suporte em " + field + ": " + column.type());
-            }
             if (column.generatedAlways()) {
-                throw new IllegalArgumentException("Não é possível preservar " + field + " com IDENTITY GENERATED ALWAYS.");
+                throw new InsertUnavailable("Não é possível preservar " + field + " com IDENTITY GENERATED ALWAYS.");
+            }
+            if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
+                if (!column.nullable() && column.defaultLength() == null && column.identity() == null) {
+                    throw new InsertUnavailable("Coluna obrigatória sem valor padrão: " + field
+                            + " (" + column.type() + ").");
+                }
+                continue;
             }
             if (row[i] == null && column.defaultOnNull()) {
-                throw new IllegalArgumentException("INSERT não preservaria NULL em " + field + " com DEFAULT ON NULL.");
+                throw new InsertUnavailable("INSERT não preservaria NULL em " + field + " com DEFAULT ON NULL.");
             }
             fields.add(new SqlScript.Field(column, row[i]));
+        }
+        if (fields.isEmpty()) {
+            throw new InsertUnavailable("Nenhuma coluna disponível para o INSERT.");
         }
         return SqlScript.insert(child.name().sql(), fields);
     }
