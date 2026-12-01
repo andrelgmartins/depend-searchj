@@ -7,6 +7,7 @@ import java.io.Writer;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -170,25 +171,20 @@ final class Search {
         return result;
     }
 
-    List<Object> root(Table table, Map<String, JsonNode> supplied) throws SQLException, IOException {
+    Object[] root(Table table, Map<String, JsonNode> supplied) throws SQLException, IOException {
         if (!new HashSet<>(columnNames(table)).equals(supplied.keySet())) {
             throw new IllegalArgumentException("primaryKey deve corresponder à PK " + table.pk()
                     + " de " + table.name().sql() + ".");
         }
         List<Object> arguments = table.keys().stream()
                 .map(column -> rootValue(column, supplied.get(column.name()))).toList();
-        String selected = table.keys().stream().map(column -> Oracle.selectExpression(column, "p"))
-                .collect(Collectors.joining(", "));
+        String selected = projection(table, "p");
         String sql = "SELECT " + selected + " FROM " + table.name().sql() + " p WHERE " + predicate(table);
         try (var statement = keyed(sql, table.keys(), arguments); var rows = statement.executeQuery()) {
             if (!rows.next()) {
                 throw new IllegalArgumentException("Registro raiz não encontrado em " + table.name().sql() + ".");
             }
-            var result = new ArrayList<Object>();
-            for (int i = 0; i < table.keys().size(); i++) {
-                Object value = Oracle.readValue(rows, i + 1, table.keys().get(i).type());
-                result.add(value instanceof BigDecimal number ? number.stripTrailingZeros() : value);
-            }
+            Object[] result = readRow(table, rows);
             if (rows.next()) {
                 throw new IllegalArgumentException("PK duplicada na raiz em " + table.name().sql() + ".");
             }
@@ -196,11 +192,15 @@ final class Search {
         }
     }
 
-    Totals traversal(Table root, List<Object> rootKey, Export export) throws SQLException, IOException {
+    Totals traversal(Table root, List<Object> rootKey, Object[] rootRow, Export export)
+            throws SQLException, IOException {
         var visited = new HashSet<Node>();
         var pending = new ArrayDeque<Pending>();
         visited.add(new Node(root.name(), rootKey));
         pending.add(new Pending(root, rootKey, 0));
+        if (export.row(null, null, root, rootKey, rootRow, null, 0, true)) {
+            loaded.add(root.name());
+        }
         long links = 0;
         int maxDepth = 0;
         while (!pending.isEmpty()) {
@@ -213,8 +213,7 @@ final class Search {
                 if (child == null) {
                     continue;
                 }
-                String selected = child.fields().stream().map(column -> Oracle.selectExpression(column, "c"))
-                        .collect(Collectors.joining(", "));
+                String selected = projection(child, "c");
                 String order = child.keys().stream().map(column -> "c." + column.name())
                         .collect(Collectors.joining(", "));
                 String sql = "SELECT " + selected + " FROM " + parent.name().sql() + " p JOIN "
@@ -224,10 +223,7 @@ final class Search {
                 try (var statement = keyed(sql, parent.keys(), current.key());
                      var rows = statement.executeQuery()) {
                     while (rows.next()) {
-                        var values = new Object[child.fields().size()];
-                        for (int i = 0; i < values.length; i++) {
-                            values[i] = Oracle.readValue(rows, i + 1, child.fields().get(i).type());
-                        }
+                        Object[] values = readRow(child, rows);
                         List<Object> childKey = child.keyOf(values);
                         if (!matched.add(childKey)) {
                             throw new IllegalArgumentException("PK duplicada em " + child.name().sql()
@@ -246,7 +242,20 @@ final class Search {
                 }
             }
         }
-        return new Totals(visited.size() - 1L, links, maxDepth);
+        return new Totals(visited.size(), links, maxDepth);
+    }
+
+    private static String projection(Table table, String alias) {
+        return table.fields().stream().map(column -> Oracle.selectExpression(column, alias))
+                .collect(Collectors.joining(", "));
+    }
+
+    private static Object[] readRow(Table table, ResultSet rows) throws SQLException, IOException {
+        var values = new Object[table.fields().size()];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = Oracle.readValue(rows, i + 1, table.fields().get(i).type());
+        }
+        return values;
     }
 
     void ddl(Writer disable, Writer restore) throws SQLException, IOException {

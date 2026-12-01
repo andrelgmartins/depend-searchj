@@ -2,9 +2,11 @@ package br.com.dependsearch;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -24,7 +26,7 @@ public final class Main {
             WHENEVER SQLERROR EXIT FAILURE ROLLBACK
             """;
     private static final String USAGE =
-            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz.json [--output pasta]";
+            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta]";
 
     private Main() {}
 
@@ -46,22 +48,66 @@ public final class Main {
                 throw new IllegalArgumentException(USAGE);
             }
             Config config = Config.read(options.get("--config"), options.get("--output"));
-            Config.Root root = Config.readRoot(options.get("--root"), config.source().schema());
+            List<Config.Root> roots = Config.readRoots(options.get("--root"), config.source().schema());
             var console = System.console();
             if (console == null) {
                 throw new IllegalArgumentException("Execute em um terminal para informar a credencial sem eco.");
             }
-            System.out.println("Saída: " + run(config, root, console).toAbsolutePath());
+            int status;
+            try (var connection = Oracle.connect(config, config.source(), console, "origem")) {
+                status = runBatch(config, roots, connection);
+            }
+            if (status != 0) {
+                System.exit(status);
+            }
         } catch (Exception error) {
             System.err.println("Erro: " + error.getMessage());
             System.exit(1);
         }
     }
 
-    private static Path run(Config config, Config.Root request, java.io.Console console) throws Exception {
-        String stamp = RUN_ID.format(LocalDateTime.now());
+    private static int runBatch(Config config, List<Config.Root> roots, Connection connection) {
+        int failures = 0;
+        for (int i = 0; i < roots.size(); i++) {
+            Config.Root root = roots.get(i);
+            String prefix = roots.size() > 1
+                    ? "[%d/%d] %s.%s ".formatted(i + 1, roots.size(), root.schema(), root.table()) : "";
+            try {
+                System.out.println(prefix + "Saída: " + run(config, root, connection).toAbsolutePath());
+            } catch (Exception error) {
+                failures++;
+                System.err.println(prefix + "Erro: " + error.getMessage());
+            }
+        }
+        if (roots.size() > 1) {
+            System.out.printf("Raízes concluídas: %d/%d. Falhas: %d.%n", roots.size() - failures, roots.size(), failures);
+        }
+        return failures == 0 ? 0 : 1;
+    }
+
+    private static Path run(Config config, Config.Root request, Connection connection) throws Exception {
+        var name = new Search.Name(request.schema(), request.table());
         Files.createDirectories(config.output());
-        Path staging = Files.createDirectory(config.output().resolve(stamp + ".incompleto"));
+        LocalDateTime time = LocalDateTime.now();
+        String stamp;
+        Path destination;
+        Path staging;
+        while (true) {
+            stamp = RUN_ID.format(time);
+            String directory = stamp + "__" + name.sql();
+            destination = config.output().resolve(directory);
+            staging = config.output().resolve(directory + ".incompleto");
+            try {
+                Files.createDirectory(staging);
+                if (!Files.exists(destination)) {
+                    break;
+                }
+                Files.delete(staging);
+            } catch (FileAlreadyExistsException collision) {
+                // Outra execução já reservou este nome.
+            }
+            time = time.plusNanos(1_000);
+        }
         Path logFile = file(staging, "LOG", stamp, "txt");
         Search.Log log = message -> Files.writeString(logFile,
                 OffsetDateTime.now().withNano(0) + " " + message + "\n",
@@ -69,15 +115,15 @@ public final class Main {
         try {
             log.line("INICIO");
             Search.Totals totals;
-            try (var connection = Oracle.connect(config, config.source(), console, "origem")) {
+            try {
                 Oracle.startSnapshot(connection);
                 var search = new Search(connection, config.batchSize(), log);
-                var name = new Search.Name(request.schema(), request.table());
                 var root = search.table(name, true);
                 if (root == null) {
                     throw new IllegalArgumentException("Tabela raiz sem PK visível: " + name.sql() + ".");
                 }
-                var rootKey = search.root(root, request.values());
+                var rootRow = search.root(root, request.values());
+                var rootKey = root.keyOf(rootRow);
                 log.line("RAIZ " + name.sql() + " " + json(Search.keyValues(rootKey)));
                 try (var csv = new Csv(file(staging, "DEPENDENCIAS", stamp, "csv"));
                      var load = script(file(staging, "INSERTS", stamp, "sql"));
@@ -86,9 +132,10 @@ public final class Main {
                     csv.row("esquema", "tabela", "pk", "colunas_chave", "valores_chave", "fk",
                             "esquema_pai", "tabela_pai", "pk_pai", "colunas_chave_pai", "valores_chave_pai",
                             "profundidade", "sql_select", "sql_insert");
-                    totals = search.traversal(root, rootKey, (parent, parentKey, child, childKey, row, fk,
+                    totals = search.traversal(root, rootKey, rootRow, (parent, parentKey, child, childKey, row, fk,
                                                                depth, first) -> {
-                        boolean closesOnRoot = child.name().equals(name) && childKey.equals(rootKey);
+                        boolean rootEntry = parent == null;
+                        boolean closesOnRoot = !rootEntry && child.name().equals(name) && childKey.equals(rootKey);
                         String childValues = json(Search.keyValues(childKey));
                         String insert = "";
                         if (!closesOnRoot) {
@@ -103,8 +150,9 @@ public final class Main {
                         }
                         csv.row(child.name().schema(), child.name().table(), child.pk(),
                                 json(Search.columnNames(child)), childValues, fk,
-                                parent.name().schema(), parent.name().table(), parent.pk(),
-                                json(Search.columnNames(parent)), json(Search.keyValues(parentKey)),
+                                rootEntry ? null : parent.name().schema(), rootEntry ? null : parent.name().table(),
+                                rootEntry ? null : parent.pk(), rootEntry ? null : json(Search.columnNames(parent)),
+                                rootEntry ? null : json(Search.keyValues(parentKey)),
                                 depth, Search.selectSql(child, childKey), insert);
                         if (first && !insert.isEmpty()) {
                             load.write(insert + "\n\n");
@@ -114,10 +162,12 @@ public final class Main {
                     });
                     search.ddl(disable, restore);
                 }
+            } finally {
+                connection.rollback();
             }
             log.line("FIM registros=%d vinculos=%d profundidade_maxima=%d"
                     .formatted(totals.records(), totals.links(), totals.depth()));
-            return Files.move(staging, config.output().resolve(stamp));
+            return Files.move(staging, destination);
         } catch (Exception error) {
             try {
                 log.line("ERRO " + error.getMessage());

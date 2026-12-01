@@ -7,7 +7,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -25,7 +27,10 @@ record Config(Endpoint source, Path output, int batchSize, String oracleAuthenti
     record Root(String schema, String table, Map<String, JsonNode> values) {}
 
     static Config read(Path path, Path output) throws IOException {
-        JsonNode raw = readJson(path);
+        JsonNode raw = JSON.readTree(path.toFile());
+        if (raw == null || !raw.isObject()) {
+            throw new IllegalArgumentException("Esperado um objeto JSON em " + path + ".");
+        }
         JsonNode source = raw.path("source");
         if (!source.isObject()) {
             throw new IllegalArgumentException("Informe o perfil source no JSON de conexão.");
@@ -55,8 +60,29 @@ record Config(Endpoint source, Path output, int batchSize, String oracleAuthenti
         return new Config(endpoint, directory, batch.asInt(500), auth, mode, net);
     }
 
-    static Root readRoot(Path path, String defaultSchema) throws IOException {
-        JsonNode request = readJson(path);
+    static List<Root> readRoots(Path path, String defaultSchema) throws IOException {
+        JsonNode input = JSON.readTree(path.toFile());
+        if (input != null && input.isObject()) {
+            return List.of(parseRoot(input, defaultSchema));
+        }
+        if (input == null || !input.isArray() || input.isEmpty()) {
+            throw new IllegalArgumentException("Informe um objeto ou uma lista não vazia de raízes em " + path + ".");
+        }
+        var roots = new ArrayList<Root>(input.size());
+        for (JsonNode request : input) {
+            try {
+                roots.add(parseRoot(request, defaultSchema));
+            } catch (IllegalArgumentException error) {
+                throw new IllegalArgumentException("Raiz " + (roots.size() + 1) + ": " + error.getMessage(), error);
+            }
+        }
+        return roots;
+    }
+
+    private static Root parseRoot(JsonNode request, String defaultSchema) {
+        if (!request.isObject()) {
+            throw new IllegalArgumentException("Esperado um objeto JSON para a raiz.");
+        }
         String schema = normalize(text(request, "schema", defaultSchema));
         String table = normalize(text(request, "table", null));
         JsonNode key = request.path("primaryKey");
@@ -73,14 +99,6 @@ record Config(Endpoint source, Path output, int batchSize, String oracleAuthenti
             }
         });
         return new Root(schema, table, values);
-    }
-
-    private static JsonNode readJson(Path path) throws IOException {
-        JsonNode value = JSON.readTree(path.toFile());
-        if (value == null || !value.isObject()) {
-            throw new IllegalArgumentException("Esperado um objeto JSON em " + path + ".");
-        }
-        return value;
     }
 
     private static String dsn(JsonNode source) {

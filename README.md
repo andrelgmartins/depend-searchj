@@ -30,23 +30,36 @@ O formato de conexão é o do Data Comparator. Pode usar o JSON existente, inclu
 
 Para RADIUS, configure `oracle_authentication` como `radius`. O Python usa Thick com Oracle Client e `oracle_config_dir`, conforme o Comparator. No Java, o padrão é Thin com RADIUS configurado na conexão JDBC. Para OCI, informe `oracle_mode: thick` e configure as bibliotecas do Oracle Client e o perfil Oracle Net. `oracle_config_dir` e, no Python, `oracle_client_lib_dir` aceitam caminhos relativos ao JSON.
 
+### Buscar várias raízes
+
+`--root` aceita um objeto JSON para uma busca individual ou uma lista de objetos para uma busca em lote. Por exemplo, grave este conteúdo em `config/raizes.json` e passe `--root config/raizes.json` no comando da versão em uso.
+
+```json
+[
+  { "table": "PEDIDO_COMPRA", "primaryKey": { "PEDI_ID_PEDIDO": 1008 } },
+  { "table": "ITEM_PEDIDO", "primaryKey": { "PEDI_ID_PEDIDO": 1008, "NR_ITEM": 1 } }
+]
+```
+
+O programa valida o JSON antes de conectar e solicita a credencial uma vez. As buscas seguem a ordem da lista, cada uma com sua própria transação somente leitura e pasta de saída. Se uma busca falhar, o programa registra a falha e passa à próxima. O console informa o resultado de cada raiz e, para lotes com várias entradas, exibe o total de buscas concluídas e de falhas. O código de saída é `1` se houver falha em alguma busca.
+
 ## Saída
 
-Cada execução cria uma pasta com timestamp como `2026-11-30_18h05m42s_123456`. O mesmo timestamp aparece após `__` nos cinco arquivos.
+Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA`. Se a busca falhar depois de criar a pasta, ela recebe o nome `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA.incompleto`. Os cinco arquivos de uma busca concluída usam apenas o timestamp após `__` nos nomes.
 
 | Arquivo | Conteúdo |
 |---|---|
-| `DEPENDENCIAS__*.csv` | Uma linha por vínculo distinto pai–FK–filho, com as duas PKs, suas colunas e valores, profundidade, `SELECT` e `INSERT`. CSV UTF-8 com BOM, separado por ponto e vírgula, com campos SQL que podem ocupar várias linhas. Os valores das chaves são listas JSON de textos em ordem da PK, mantendo a precisão dos números. |
-| `INSERTS__*.sql` | Um comando por registro distinto, com os IDs da origem e SQL para SQL*Plus ou SQLcl. Um CLOB com conteúdo usa um bloco PL/SQL. |
+| `DEPENDENCIAS__*.csv` | A primeira linha de dados é a raiz, com profundidade `0` e campos de pai e FK vazios. As demais linhas representam vínculos distintos pai-FK-filho, com as duas PKs, suas colunas e valores, profundidade, `SELECT` e `INSERT`. CSV UTF-8 com BOM, separado por ponto e vírgula, com campos SQL que podem ocupar várias linhas. Os valores das chaves são listas JSON de textos em ordem da PK, mantendo a precisão dos números. |
+| `INSERTS__*.sql` | Um comando por registro distinto com `INSERT` disponível, começando pela raiz, com os IDs da origem e SQL para SQL*Plus ou SQLcl. Um CLOB com conteúdo usa um bloco PL/SQL. |
 | `DESABILITAR_FKS__*.sql` | Desabilita as FKs habilitadas nas tabelas que recebem inserts, incluindo as que apontam para tabelas fora da exportação. |
 | `RESTAURAR_FKS__*.sql` | Restaura as mesmas FKs com `ENABLE VALIDATE` ou `ENABLE NOVALIDATE`, de acordo com a origem. |
-| `LOG__*.txt` | Início, raiz, tabelas ignoradas por falta de PK, contagem de registros e vínculos, profundidade máxima e eventual erro. Pastas terminadas em `.incompleto` contêm os arquivos parciais de execuções com erro. |
+| `LOG__*.txt` | Início, raiz, tabelas ignoradas por falta de PK, contagem de registros incluindo a raiz, contagem de vínculos, profundidade máxima e eventual erro. Pastas terminadas em `.incompleto` contêm os arquivos parciais de execuções com erro. |
 
-A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pareia colunas compostas pela posição no dicionário e considera os esquemas visíveis para a conta. Uma tabela filha sem PK é registrada e fica fora da travessia. A busca usa uma sessão somente leitura e considera profundidade como a menor distância até o pai mais um salto pela FK registrada. Cada registro é expandido uma vez. Em ciclos, o CSV preserva o vínculo que fecha o ciclo. Quando ele aponta para a raiz, a célula do `INSERT` fica vazia porque a raiz está fora da carga.
+A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pareia colunas compostas pela posição no dicionário e considera os esquemas visíveis para a conta. Uma tabela filha sem PK é registrada e fica fora da travessia. A busca usa uma sessão somente leitura e considera profundidade como a menor distância até o pai mais um salto pela FK registrada. Cada registro é expandido uma vez. Em ciclos, o CSV preserva o vínculo que fecha o ciclo. Quando ele aponta para a raiz, seu `INSERT` aparece apenas na linha de profundidade `0`.
 
 ## Aplicar no destino
 
-1. Revise o `INSERTS__*.sql` e ajuste tanto os IDs das PKs quanto as referências de FK correspondentes. Verifique as referências a pais que já devem existir no destino, inclusive à raiz. Os scripts de FK usam o estado da origem como referência. Se algum estado foi alterado no destino, revise os dois scripts de FK.
+1. Revise o `INSERTS__*.sql` e ajuste tanto os IDs das PKs quanto as referências de FK correspondentes. Verifique conflitos de chave para a raiz e seus dependentes, além das referências a pais fora da exportação que precisam existir no destino. Os scripts de FK usam o estado da origem como referência. Se algum estado foi alterado no destino, revise os dois scripts de FK.
 2. No SQL*Plus ou SQLcl conectado ao destino, execute `@DESABILITAR_FKS__<timestamp>.sql`, depois `@INSERTS__<timestamp>.sql`. Desabilitar FKs permite carregar os registros em qualquer ordem quanto a esses vínculos.
 3. Confira a carga e execute `COMMIT` ou `ROLLBACK` antes de rodar `@RESTAURAR_FKS__<timestamp>.sql`. A restauração em modo `VALIDATE` exige que os pais referenciados existam. O Oracle confirma implicitamente transações ao executar DDL, e uma falha em um DDL deixa aplicados os DDLs anteriores.
 
@@ -66,11 +79,11 @@ Na carga inicial do laboratório, antes de rodar o Id Adjuster:
 
 | Arquivo em `config/` | Raiz | Registros | Vínculos | Maior profundidade |
 |---|---|---:|---:|---:|
-| `raiz-pedido.json` | `PEDIDO_COMPRA(1008)` | 30 | 34 | 4 |
-| `raiz-item-pedido.json` | `ITEM_PEDIDO(1008, 1)` | 10 | 10 | 3 |
+| `raiz-pedido.json` | `PEDIDO_COMPRA(1008)` | 31 | 34 | 4 |
+| `raiz-item-pedido.json` | `ITEM_PEDIDO(1008, 1)` | 11 | 10 | 3 |
 
-Na busca pelo pedido, os quatro registros de `ITEM_RECEBIMENTO` aparecem duas vezes no CSV, pela FK de `ITEM_PEDIDO` e pela FK de `RECEBIMENTO`. Cada um tem um único comando em `INSERTS__*.sql`. Com as FKs do laboratório habilitadas, cada um dos dois scripts de FK do pedido contém 14 comandos.
+Na busca pelo pedido, os quatro registros de `ITEM_RECEBIMENTO` aparecem duas vezes no CSV, pela FK de `ITEM_PEDIDO` e pela FK de `RECEBIMENTO`. Cada um tem um único comando em `INSERTS__*.sql`. Com as FKs do laboratório habilitadas, cada um dos dois scripts de FK do pedido contém 15 comandos, incluindo a FK do próprio pedido para o fornecedor.
 
 Depois de aplicar na origem o deslocamento de `100000` do roteiro do Id Adjuster, use `raiz-pedido-apos-ajuste.json`, com a chave `101008`. Para repetir a busca pela chave composta, use `PEDI_ID_PEDIDO = 101008` e `NR_ITEM = 1`. O deslocamento preserva os vínculos, portanto as contagens esperadas são as mesmas.
 
-Na carga inicial, o pedido `1008` em `IDATARGET` pertence a outro pedido, de código `T-PC-8`. Para testar a carga dos dependentes após o ajuste, garanta que o pedido correto e os demais pais referenciados fora da exportação já existam no destino e que os descendentes a inserir ainda estejam ausentes. Aplicar toda a saída da segunda comparação antes desse teste já carregaria esses descendentes.
+Na carga inicial, a chave `1008` em `IDATARGET` pertence a outro pedido, de código `T-PC-8`. Para testar a carga completa após o ajuste, garanta que o pedido `101008` e os seus descendentes estejam ausentes no destino e que os pais referenciados fora da exportação já existam lá. Aplicar toda a saída da segunda comparação antes desse teste já carregaria esses registros.
