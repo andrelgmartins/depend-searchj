@@ -1,0 +1,13 @@
+{
+  "source": {
+    "user": "USER_NAME",
+    "host": "HOST",
+    "port": 1521,
+    "service_name": "SERVICE_NAME",
+    "schema": "SCHEMA_NAME"
+  },
+  "oracle_authentication": "radius",
+  "oracle_mode": "thin",
+  "output_directory": "../saida",
+  "fetch_batch_size": 500
+}

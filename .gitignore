@@ -1,0 +1,6 @@
+.idea/
+config/conexoes.json
+config/tabelas.xlsx
+target/
+saida/
+*.exemplo.json
