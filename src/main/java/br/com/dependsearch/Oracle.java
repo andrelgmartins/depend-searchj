@@ -53,7 +53,7 @@ final class Oracle {
     static Connection connect(Config config, Config.Endpoint endpoint, Console console, String label)
             throws SQLException {
         boolean radius = config.oracleAuthentication().equals("radius");
-        String credential = radius ? "Senha ou código RADIUS" : "Senha";
+        String credential = radius ? "Senha do RADIUS" : "Senha";
         char[] password = console.readPassword("%s da conexão de %s (%s): ",
                 credential, label, endpoint.user());
         if (password == null) {
@@ -123,8 +123,12 @@ final class Oracle {
         return rows.wasNull() ? null : value;
     }
 
-    static String selectExpression(Column column, String alias) {
-        if (!SUPPORTED_TYPES.contains(column.type())) {
+    static boolean supportsType(String type, boolean sdo) {
+        return SUPPORTED_TYPES.contains(type) && (sdo || !GEOMETRY_TYPE.equals(type));
+    }
+
+    static String selectExpression(Column column, String alias, boolean sdo) {
+        if (!supportsType(column.type(), sdo)) {
             return "NULL";
         }
         String name = alias + "." + column.name();

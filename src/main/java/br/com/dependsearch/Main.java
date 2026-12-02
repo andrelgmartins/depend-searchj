@@ -26,7 +26,8 @@ public final class Main {
             WHENEVER SQLERROR EXIT FAILURE ROLLBACK
             """;
     private static final String USAGE =
-            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta]";
+            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta] [--sdo|--no-sdo]\n"
+                    + "--sdo habilita a exportação de geometrias (padrão); --no-sdo omite geometrias.";
 
     private Main() {}
 
@@ -37,12 +38,22 @@ public final class Main {
         }
         try {
             var options = new LinkedHashMap<String, Path>();
-            for (int i = 0; i < args.length; i += 2) {
-                if (!Set.of("--config", "--root", "--output").contains(args[i]) || i + 1 >= args.length
-                        || args[i + 1].startsWith("--")
-                        || options.putIfAbsent(args[i], Path.of(args[i + 1])) != null) {
+            Boolean sdo = null;
+            for (int i = 0; i < args.length; i++) {
+                String option = args[i];
+                if (option.equals("--sdo") || option.equals("--no-sdo")) {
+                    boolean enabled = option.equals("--sdo");
+                    if (sdo != null && sdo != enabled) {
+                        throw new IllegalArgumentException("Use apenas uma das opções --sdo e --no-sdo.");
+                    }
+                    sdo = enabled;
+                    continue;
+                }
+                if (!Set.of("--config", "--root", "--output").contains(option) || i + 1 >= args.length
+                        || args[i + 1].startsWith("--") || options.putIfAbsent(option, Path.of(args[i + 1])) != null) {
                     throw new IllegalArgumentException(USAGE);
                 }
+                i++;
             }
             if (!options.keySet().containsAll(Set.of("--config", "--root"))) {
                 throw new IllegalArgumentException(USAGE);
@@ -55,8 +66,9 @@ public final class Main {
             }
             int status;
             try (var connection = Oracle.connect(config, config.source(), console, "origem")) {
-                status = runBatch(config, roots, connection);
+                status = runBatch(config, roots, connection, sdo == null || sdo);
             }
+            ConsoleBeep.batchCompleted();
             if (status != 0) {
                 System.exit(status);
             }
@@ -66,18 +78,19 @@ public final class Main {
         }
     }
 
-    private static int runBatch(Config config, List<Config.Root> roots, Connection connection) {
+    private static int runBatch(Config config, List<Config.Root> roots, Connection connection, boolean sdo) {
         int failures = 0;
         for (int i = 0; i < roots.size(); i++) {
             Config.Root root = roots.get(i);
             String prefix = roots.size() > 1
                     ? "[%d/%d] %s.%s ".formatted(i + 1, roots.size(), root.schema(), root.table()) : "";
             try {
-                System.out.println(prefix + "Saída: " + run(config, root, connection).toAbsolutePath());
+                System.out.println(prefix + "Saída: " + run(config, root, connection, sdo).toAbsolutePath());
             } catch (Exception error) {
                 failures++;
                 System.err.println(prefix + "Erro: " + error.getMessage());
             }
+            ConsoleBeep.rootCompleted();
         }
         if (roots.size() > 1) {
             System.out.printf("Raízes concluídas: %d/%d. Falhas: %d.%n", roots.size() - failures, roots.size(), failures);
@@ -85,7 +98,7 @@ public final class Main {
         return failures == 0 ? 0 : 1;
     }
 
-    private static Path run(Config config, Config.Root request, Connection connection) throws Exception {
+    private static Path run(Config config, Config.Root request, Connection connection, boolean sdo) throws Exception {
         var name = new Search.Name(request.schema(), request.table());
         Files.createDirectories(config.output());
         LocalDateTime time = LocalDateTime.now();
@@ -117,7 +130,7 @@ public final class Main {
             Search.Totals totals;
             try {
                 Oracle.startSnapshot(connection);
-                var search = new Search(connection, config.batchSize(), log);
+                var search = new Search(connection, config.batchSize(), log, sdo);
                 var root = search.table(name, true);
                 if (root == null) {
                     throw new IllegalArgumentException("Tabela raiz sem PK visível: " + name.sql() + ".");
@@ -140,7 +153,7 @@ public final class Main {
                         String insert = "";
                         if (!closesOnRoot) {
                             try {
-                                insert = insert(child, row);
+                                insert = insert(child, row, sdo);
                             } catch (InsertUnavailable error) {
                                 if (first) {
                                     log.line("INSERT_PENDENTE " + child.name().sql() + " pk=" + childValues
@@ -185,7 +198,7 @@ public final class Main {
         }
     }
 
-    private static String insert(Search.Table child, Object[] row) throws IOException, InsertUnavailable {
+    private static String insert(Search.Table child, Object[] row, boolean sdo) throws IOException, InsertUnavailable {
         var fields = new ArrayList<SqlScript.Field>();
         for (int i = 0; i < row.length; i++) {
             var column = child.fields().get(i);
@@ -196,7 +209,7 @@ public final class Main {
             if (column.generatedAlways()) {
                 throw new InsertUnavailable("Não é possível preservar " + field + " com IDENTITY GENERATED ALWAYS.");
             }
-            if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
+            if (!Oracle.supportsType(column.type(), sdo)) {
                 if (!column.nullable() && column.defaultLength() == null && column.identity() == null) {
                     throw new InsertUnavailable("Coluna obrigatória sem valor padrão: " + field
                             + " (" + column.type() + ").");

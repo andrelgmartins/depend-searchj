@@ -89,14 +89,16 @@ final class Search {
     private final Connection connection;
     private final int batchSize;
     private final Log log;
+    private final boolean sdo;
     private final Map<Name, Table> tables = new HashMap<>();
     private final Map<Name, Map<ForeignKey, List<String>>> incoming = new HashMap<>();
     private final Set<Name> loaded = new HashSet<>();
 
-    Search(Connection connection, int batchSize, Log log) {
+    Search(Connection connection, int batchSize, Log log, boolean sdo) {
         this.connection = connection;
         this.batchSize = batchSize;
         this.log = log;
+        this.sdo = sdo;
     }
 
     Table table(Name name, boolean root) throws SQLException, IOException {
@@ -143,22 +145,25 @@ final class Search {
                 continue;
             }
             Config.identifier(column.name());
-            if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
+            if (!sdo && Oracle.GEOMETRY_TYPE.equals(column.type())) {
+                log.line("COLUNA_SDO_IGNORADA " + name.sql() + "." + column.name());
+            } else if (!Oracle.SUPPORTED_TYPES.contains(column.type())) {
                 log.line("COLUNA_SEM_SUPORTE " + name.sql() + "." + column.name() + " tipo=" + column.type());
             }
             fields.add(column);
         }
         var result = new Table(name, pk, keys, fields, keys.stream().map(fields::indexOf).toList(),
-                reportProjection(metadata));
+                reportProjection(metadata, keys));
         tables.put(name, result);
         return result;
     }
 
-    private static String reportProjection(Map<String, Oracle.Column> metadata) {
+    private String reportProjection(Map<String, Oracle.Column> metadata, List<Oracle.Column> keys) {
         if (metadata.values().stream().noneMatch(column -> Oracle.GEOMETRY_TYPE.equals(column.type()))) {
             return "*";
         }
-        return metadata.values().stream()
+        String selected = metadata.values().stream()
+                .filter(column -> sdo || !Oracle.GEOMETRY_TYPE.equals(column.type()))
                 .filter(column -> column.columnId() != null || Oracle.GEOMETRY_TYPE.equals(column.type()))
                 .sorted(Comparator.comparing(Oracle.Column::columnId, Comparator.nullsLast(Comparator.naturalOrder())))
                 .map(column -> {
@@ -166,6 +171,8 @@ final class Search {
                     return Oracle.GEOMETRY_TYPE.equals(column.type())
                             ? Oracle.geometryJson("p." + name) + " AS " + name : "p." + name;
                 }).collect(Collectors.joining(", "));
+        return selected.isEmpty() ? keys.stream().map(column -> "p." + column.name())
+                .collect(Collectors.joining(", ")) : selected;
     }
 
     private Map<ForeignKey, List<String>> references(Table parent) throws SQLException {
@@ -261,15 +268,18 @@ final class Search {
         return new Totals(visited.size(), links, maxDepth);
     }
 
-    private static String projection(Table table, String alias) {
-        return table.fields().stream().map(column -> Oracle.selectExpression(column, alias))
+    private String projection(Table table, String alias) {
+        return table.fields().stream().map(column -> Oracle.selectExpression(column, alias, sdo))
                 .collect(Collectors.joining(", "));
     }
 
-    private static Object[] readRow(Table table, ResultSet rows) throws SQLException, IOException {
+    private Object[] readRow(Table table, ResultSet rows) throws SQLException, IOException {
         var values = new Object[table.fields().size()];
         for (int i = 0; i < values.length; i++) {
-            values[i] = Oracle.readValue(rows, i + 1, table.fields().get(i).type());
+            String type = table.fields().get(i).type();
+            if (Oracle.supportsType(type, sdo)) {
+                values[i] = Oracle.readValue(rows, i + 1, type);
+            }
         }
         return values;
     }

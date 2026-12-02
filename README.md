@@ -43,6 +43,8 @@ Para RADIUS, configure `oracle_authentication` como `radius`. O Python usa Thick
 
 O programa valida o JSON antes de conectar e solicita a credencial uma vez. As buscas seguem a ordem da lista, cada uma com sua própria transação somente leitura e pasta de saída. Se uma busca falhar, o programa registra a falha e passa à próxima. O console informa o resultado de cada raiz e, para lotes com várias entradas, exibe o total de buscas concluídas e de falhas. O código de saída é `1` se houver falha em alguma busca.
 
+O console emite um bipe de 1 segundo ao fim de cada raiz, inclusive quando ela falha, e três bipes de 2 segundos ao encerrar o processamento. No Windows e no WSL, os tons usam o PowerShell do Windows. Em Linux, usam o comando `beep` quando disponível. Se o ambiente não conseguir emitir tons com duração definida, o programa envia o sinal sonoro padrão do terminal, cuja duração depende do terminal.
+
 ## Saída
 
 Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA`. Se a busca falhar depois de criar a pasta, ela recebe o nome `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA.incompleto`. Os cinco arquivos de uma busca concluída usam apenas o timestamp após `__` nos nomes.
@@ -66,6 +68,8 @@ A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pa
 Para executar um `SELECT` copiado do CSV em SQL*Plus ou SQLcl, use as configurações de sessão dos scripts gerados, incluindo `SET DEFINE OFF` para chaves que contêm `&`. Use um cliente configurado para UTF-8.
 
 Para `MDSYS.SDO_GEOMETRY`, o `SELECT` do CSV devolve a coluna com o mesmo nome como um `CLOB` no formato JSON do Oracle Spatial, gerado por `SDO_UTIL.TO_JSON`. O `INSERT` incorpora esse JSON em um `CLOB` temporário e o converte de volta para `SDO_GEOMETRY` com `SDO_UTIL.FROM_JSON`. A mesma conversão vale para a raiz e para os dependentes. Um valor de geometria nulo permanece `NULL`. A conversão do Oracle pode arredondar coordenadas com alta precisão decimal.
+
+A exportação de geometrias vem habilitada por padrão. Passe `--sdo` para habilitá-la explicitamente ou `--no-sdo` para omitir as colunas `SDO_GEOMETRY`. A opção vale para todas as raízes da chamada. Com `--no-sdo`, a busca continua pelas mesmas dependências e o log registra as colunas omitidas como `COLUNA_SDO_IGNORADA`. O `SELECT` do CSV e o script de carga omitem essas colunas. Se uma geometria for obrigatória e não tiver valor padrão, o registro fica com `INSERT_PENDENTE` e a travessia continua.
 
 O gerador também suporta CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de outro tipo sem suporte, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
 
