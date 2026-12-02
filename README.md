@@ -65,7 +65,9 @@ A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pa
 
 Para executar um `SELECT` copiado do CSV em SQL*Plus ou SQLcl, use as configurações de sessão dos scripts gerados, incluindo `SET DEFINE OFF` para chaves que contêm `&`. Use um cliente configurado para UTF-8.
 
-O gerador segue os tipos do Comparator, incluindo CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de tipo sem suporte, como `SDO_GEOMETRY`, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
+Para `MDSYS.SDO_GEOMETRY`, o `SELECT` do CSV devolve a coluna com o mesmo nome como um `CLOB` no formato JSON do Oracle Spatial, gerado por `SDO_UTIL.TO_JSON`. O `INSERT` incorpora esse JSON em um `CLOB` temporário e o converte de volta para `SDO_GEOMETRY` com `SDO_UTIL.FROM_JSON`. A mesma conversão vale para a raiz e para os dependentes. Um valor de geometria nulo permanece `NULL`. A conversão do Oracle pode arredondar coordenadas com alta precisão decimal.
+
+O gerador também suporta CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de outro tipo sem suporte, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
 
 Se a coluna for obrigatória e não tiver valor padrão, ou se o `INSERT` não puder preservar uma coluna `IDENTITY GENERATED ALWAYS` ou um nulo com `DEFAULT ON NULL`, o log registra `INSERT_PENDENTE` com a PK. O CSV mantém o vínculo e o `SELECT`, com `sql_insert` vazio. A busca continua pelos dependentes desse registro. Antes de aplicar a carga, resolva os registros pendentes no destino para que seus dependentes tenham as referências necessárias.
 

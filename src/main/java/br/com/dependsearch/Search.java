@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -22,7 +23,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 final class Search {
-    private static final Set<String> UNSUPPORTED_KEYS = Set.of("CLOB", "BINARY_FLOAT", "BINARY_DOUBLE");
+    private static final Set<String> UNSUPPORTED_KEYS = Set.of("CLOB", "BINARY_FLOAT", "BINARY_DOUBLE", Oracle.GEOMETRY_TYPE);
     private static final String PK_QUERY = """
             SELECT c.constraint_name, k.column_name
               FROM all_constraints c
@@ -55,7 +56,7 @@ final class Search {
     }
 
     record Table(Name name, String pk, List<Oracle.Column> keys, List<Oracle.Column> fields,
-                 List<Integer> positions) {
+                 List<Integer> positions, String reportProjection) {
         List<Object> keyOf(Object[] row) {
             var key = new ArrayList<Object>(positions.size());
             for (int index : positions) {
@@ -147,9 +148,24 @@ final class Search {
             }
             fields.add(column);
         }
-        var result = new Table(name, pk, keys, fields, keys.stream().map(fields::indexOf).toList());
+        var result = new Table(name, pk, keys, fields, keys.stream().map(fields::indexOf).toList(),
+                reportProjection(metadata));
         tables.put(name, result);
         return result;
+    }
+
+    private static String reportProjection(Map<String, Oracle.Column> metadata) {
+        if (metadata.values().stream().noneMatch(column -> Oracle.GEOMETRY_TYPE.equals(column.type()))) {
+            return "*";
+        }
+        return metadata.values().stream()
+                .filter(column -> column.columnId() != null || Oracle.GEOMETRY_TYPE.equals(column.type()))
+                .sorted(Comparator.comparing(Oracle.Column::columnId, Comparator.nullsLast(Comparator.naturalOrder())))
+                .map(column -> {
+                    String name = Config.identifier(column.name());
+                    return Oracle.GEOMETRY_TYPE.equals(column.type())
+                            ? Oracle.geometryJson("p." + name) + " AS " + name : "p." + name;
+                }).collect(Collectors.joining(", "));
     }
 
     private Map<ForeignKey, List<String>> references(Table parent) throws SQLException {
@@ -291,7 +307,8 @@ final class Search {
             String value = SqlScript.expression(new SqlScript.Field(column, key.get(i)));
             predicates.add(column.name() + " = (" + value + ")");
         }
-        return "SELECT * FROM " + table.name().sql() + " WHERE " + String.join(" AND ", predicates) + ";";
+        String from = table.name().sql() + (table.reportProjection().equals("*") ? "" : " p");
+        return "SELECT " + table.reportProjection() + " FROM " + from + " WHERE " + String.join(" AND ", predicates) + ";";
     }
 
     private static Object rootValue(Oracle.Column column, JsonNode value) {

@@ -18,18 +18,19 @@ import java.util.Set;
 final class Oracle {
     static final String DATE_FORMAT = "YYYY-MM-DD HH24:MI:SS";
     static final String TIMESTAMP_FORMAT = DATE_FORMAT + ".FF9";
+    static final String GEOMETRY_TYPE = "SDO_GEOMETRY";
     static final List<String> SESSION_SETTINGS = List.of(
             "ALTER SESSION SET NLS_CALENDAR = 'GREGORIAN'",
             "ALTER SESSION SET NLS_COMP = 'BINARY'",
             "ALTER SESSION SET NLS_SORT = 'BINARY'");
     static final Set<String> SUPPORTED_TYPES = Set.of(
             "CHAR", "VARCHAR2", "NCHAR", "NVARCHAR2", "NUMBER", "FLOAT",
-            "BINARY_FLOAT", "BINARY_DOUBLE", "DATE", "TIMESTAMP", "RAW", "CLOB", "BOOLEAN");
+            "BINARY_FLOAT", "BINARY_DOUBLE", "DATE", "TIMESTAMP", "RAW", "CLOB", "BOOLEAN", GEOMETRY_TYPE);
 
     private static final String COLUMNS_QUERY = """
             SELECT c.column_name, c.data_type, c.nullable, c.char_length,
                    c.collation, c.virtual_column, i.generation_type, c.default_length,
-                   c.default_on_null, c.data_precision, c.data_scale
+                   c.default_on_null, c.data_precision, c.data_scale, c.column_id, c.data_type_owner
               FROM all_tab_cols c
               JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name
               LEFT JOIN all_tab_identity_cols i
@@ -43,7 +44,7 @@ final class Oracle {
 
     record Column(String name, String type, boolean nullable, int charLength, String collation,
                   boolean virtual, String identity, Integer defaultLength, boolean defaultOnNull,
-                  Integer precision, Integer scale) {
+                  Integer precision, Integer scale, Integer columnId) {
         boolean generatedAlways() {
             return "ALWAYS".equals(identity);
         }
@@ -100,10 +101,14 @@ final class Oracle {
                     if (type.startsWith("TIMESTAMP(") && !type.contains("TIME ZONE")) {
                         type = "TIMESTAMP";
                     }
+                    String typeOwner = rows.getString(13);
+                    if (GEOMETRY_TYPE.equals(type) && !"MDSYS".equals(typeOwner)) {
+                        type = typeOwner + "." + type;
+                    }
                     result.put(name, new Column(name, type, "Y".equals(rows.getString(3)),
                             rows.getInt(4), rows.getString(5), "YES".equals(rows.getString(6)),
                             rows.getString(7), nullableInt(rows, 8), "YES".equals(rows.getString(9)),
-                            nullableInt(rows, 10), nullableInt(rows, 11)));
+                            nullableInt(rows, 10), nullableInt(rows, 11), nullableInt(rows, 12)));
                 }
             }
         }
@@ -126,8 +131,13 @@ final class Oracle {
         return switch (column.type()) {
             case "DATE" -> "TO_CHAR(" + name + ", '" + DATE_FORMAT + "')";
             case "TIMESTAMP" -> "TO_CHAR(" + name + ", '" + TIMESTAMP_FORMAT + "')";
+            case GEOMETRY_TYPE -> geometryJson(name);
             default -> name;
         };
+    }
+
+    static String geometryJson(String column) {
+        return "CASE WHEN " + column + " IS NOT NULL THEN MDSYS.SDO_UTIL.TO_JSON(" + column + ") END";
     }
 
     static Object readValue(ResultSet rows, int index, String type) throws SQLException, IOException {
@@ -150,7 +160,7 @@ final class Oracle {
                 yield rows.wasNull() ? null : value;
             }
             case "NCHAR", "NVARCHAR2" -> rows.getNString(index);
-            case "CLOB" -> readClob(rows, index);
+            case "CLOB", GEOMETRY_TYPE -> readClob(rows, index);
             default -> rows.getString(index);
         };
     }

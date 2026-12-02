@@ -59,11 +59,15 @@ final class SqlScript {
     }
 
     private static String sqlValue(Field field, List<Lob> lobs) throws IOException {
-        if (field.column().type().equals("CLOB") && field.value() instanceof String text
-                && !text.isEmpty()) {
+        String type = field.column().type();
+        boolean geometry = Oracle.GEOMETRY_TYPE.equals(type);
+        if (geometry && field.value() == null) {
+            return "CAST(NULL AS MDSYS.SDO_GEOMETRY)";
+        }
+        if (field.value() instanceof String text && (geometry || (type.equals("CLOB") && !text.isEmpty()))) {
             String variable = "v_clob_" + (lobs.size() + 1);
             lobs.add(new Lob(variable, text));
-            return variable;
+            return geometry ? "MDSYS.SDO_UTIL.FROM_JSON(" + variable + ")" : variable;
         }
         return expression(field);
     }
