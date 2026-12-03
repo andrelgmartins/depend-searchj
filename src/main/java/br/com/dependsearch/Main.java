@@ -10,10 +10,14 @@ import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class Main {
@@ -26,8 +30,9 @@ public final class Main {
             WHENEVER SQLERROR EXIT FAILURE ROLLBACK
             """;
     private static final String USAGE =
-            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta] [--sdo|--no-sdo]\n"
-                    + "--sdo habilita a exportação de geometrias (padrão); --no-sdo omite geometrias.";
+            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta] [--sdo|--no-sdo] [--verify-target]\n"
+                    + "--sdo habilita a exportação de geometrias (padrão); --no-sdo omite geometrias.\n"
+                    + "--verify-target verifica o destino e gera INSERTS_PARCIAL.";
 
     private Main() {}
 
@@ -39,8 +44,13 @@ public final class Main {
         try {
             var options = new LinkedHashMap<String, Path>();
             Boolean sdo = null;
+            boolean verifyTarget = false;
             for (int i = 0; i < args.length; i++) {
                 String option = args[i];
+                if (option.equals("--verify-target")) {
+                    verifyTarget = true;
+                    continue;
+                }
                 if (option.equals("--sdo") || option.equals("--no-sdo")) {
                     boolean enabled = option.equals("--sdo");
                     if (sdo != null && sdo != enabled) {
@@ -58,15 +68,16 @@ public final class Main {
             if (!options.keySet().containsAll(Set.of("--config", "--root"))) {
                 throw new IllegalArgumentException(USAGE);
             }
-            Config config = Config.read(options.get("--config"), options.get("--output"));
+            Config config = Config.read(options.get("--config"), options.get("--output"), verifyTarget);
             List<Config.Root> roots = Config.readRoots(options.get("--root"), config.source().schema());
             var console = System.console();
             if (console == null) {
                 throw new IllegalArgumentException("Execute em um terminal para informar a credencial sem eco.");
             }
             int status;
-            try (var connection = Oracle.connect(config, config.source(), console, "origem")) {
-                status = runBatch(config, roots, connection, sdo == null || sdo);
+            try (var connection = Oracle.connect(config, config.source(), console, "origem");
+                 var target = config.target() == null ? null : Oracle.connect(config, config.target(), console, "destino")) {
+                status = runBatch(config, roots, connection, target, sdo == null || sdo);
             }
             ConsoleBeep.batchCompleted();
             if (status != 0) {
@@ -78,14 +89,15 @@ public final class Main {
         }
     }
 
-    private static int runBatch(Config config, List<Config.Root> roots, Connection connection, boolean sdo) {
+    private static int runBatch(Config config, List<Config.Root> roots, Connection connection, Connection target,
+                                boolean sdo) {
         int failures = 0;
         for (int i = 0; i < roots.size(); i++) {
             Config.Root root = roots.get(i);
             String prefix = roots.size() > 1
                     ? "[%d/%d] %s.%s ".formatted(i + 1, roots.size(), root.schema(), root.table()) : "";
             try {
-                System.out.println(prefix + "Saída: " + run(config, root, connection, sdo).toAbsolutePath());
+                System.out.println(prefix + "Saída: " + run(config, root, connection, target, sdo).toAbsolutePath());
             } catch (Exception error) {
                 failures++;
                 System.err.println(prefix + "Erro: " + error.getMessage());
@@ -98,7 +110,8 @@ public final class Main {
         return failures == 0 ? 0 : 1;
     }
 
-    private static Path run(Config config, Config.Root request, Connection connection, boolean sdo) throws Exception {
+    private static Path run(Config config, Config.Root request, Connection connection, Connection targetConnection,
+                            boolean sdo) throws Exception {
         var name = new Search.Name(request.schema(), request.table());
         Files.createDirectories(config.output());
         LocalDateTime time = LocalDateTime.now();
@@ -130,6 +143,10 @@ public final class Main {
             Search.Totals totals;
             try {
                 Oracle.startSnapshot(connection);
+                if (targetConnection != null) {
+                    Oracle.startSnapshot(targetConnection);
+                }
+                var target = targetConnection == null ? null : new Search(targetConnection, config.batchSize(), log, sdo);
                 var search = new Search(connection, config.batchSize(), log, sdo);
                 var root = search.table(name, true);
                 if (root == null) {
@@ -140,24 +157,56 @@ public final class Main {
                 log.line("RAIZ " + name.sql() + " " + json(Search.keyValues(rootKey)));
                 try (var csv = new Csv(file(staging, "DEPENDENCIAS", stamp, "csv"));
                      var load = script(file(staging, "INSERTS", stamp, "sql"));
+                     var delete = script(file(staging, "DELETES", stamp, "sql"));
+                     var partial = target == null ? null : script(file(staging, "INSERTS_PARCIAL", stamp, "sql"));
                      var disable = script(file(staging, "DESABILITAR_FKS", stamp, "sql"));
                      var restore = script(file(staging, "RESTAURAR_FKS", stamp, "sql"))) {
                     csv.row("esquema", "tabela", "pk", "colunas_chave", "valores_chave", "fk",
                             "esquema_pai", "tabela_pai", "pk_pai", "colunas_chave_pai", "valores_chave_pai",
-                            "profundidade", "sql_select", "sql_insert");
+                            "profundidade", "sql_select", "sql_insert", "status_destino");
+                    delete.write("-- Limpeza do lote completo por PK, inclusive chaves já ocupadas.\n\n");
+                    if (partial != null) {
+                        partial.write("-- Chaves ausentes na verificação. Revise colisões de PK no log antes da carga.\n\n");
+                    }
+                    var deletes = new LinkedHashMap<Search.Node, String>();
+                    var parentsByChild = new HashMap<Search.Node, Set<Search.Node>>();
+                    var statuses = new HashMap<Search.Node, String>();
                     totals = search.traversal(root, rootKey, rootRow, (parent, parentKey, child, childKey, row, fk,
                                                                depth, first) -> {
                         boolean rootEntry = parent == null;
                         boolean closesOnRoot = !rootEntry && child.name().equals(name) && childKey.equals(rootKey);
                         String childValues = json(Search.keyValues(childKey));
+                        var node = new Search.Node(child.name(), childKey);
+                        if (!rootEntry) {
+                            var parentNode = new Search.Node(parent.name(), parentKey);
+                            if (!parentNode.equals(node)) {
+                                parentsByChild.computeIfAbsent(node, ignored -> new LinkedHashSet<>()).add(parentNode);
+                            }
+                        }
+                        var targetName = destinationName(config, child.name());
                         String insert = "";
                         if (!closesOnRoot) {
                             try {
-                                insert = insert(child, row, sdo);
+                                insert = insert(targetName, child, row, sdo);
                             } catch (InsertUnavailable error) {
                                 if (first) {
                                     log.line("INSERT_PENDENTE " + child.name().sql() + " pk=" + childValues
                                             + " motivo=" + error.getMessage());
+                                }
+                            }
+                        }
+                        boolean exportable = first && !insert.isEmpty();
+                        if (exportable) {
+                            load.write(insert + "\n\n");
+                            deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE "
+                                    + Search.sqlKeyPredicate(child, childKey) + ";");
+                            if (target != null) {
+                                if (target.keyExists(child, targetName, childKey)) {
+                                    statuses.put(node, "PK_EXISTENTE");
+                                    log.line("PK_EXISTENTE " + targetName.sql() + " pk=" + childValues);
+                                } else {
+                                    statuses.put(node, "AUSENTE");
+                                    partial.write(insert + "\n\n");
                                 }
                             }
                         }
@@ -166,17 +215,20 @@ public final class Main {
                                 rootEntry ? null : parent.name().schema(), rootEntry ? null : parent.name().table(),
                                 rootEntry ? null : parent.pk(), rootEntry ? null : json(Search.columnNames(parent)),
                                 rootEntry ? null : json(Search.keyValues(parentKey)),
-                                depth, Search.selectSql(child, childKey), insert);
-                        if (first && !insert.isEmpty()) {
-                            load.write(insert + "\n\n");
-                            return true;
-                        }
-                        return false;
+                                depth, Search.selectSql(child, childKey), insert, statuses.get(node));
+                        return exportable;
                     });
-                    search.ddl(disable, restore);
+                    writeDeletes(delete, deletes, parentsByChild, log);
+                    search.ddl(disable, restore, table -> destinationName(config, table));
                 }
             } finally {
-                connection.rollback();
+                try {
+                    connection.rollback();
+                } finally {
+                    if (targetConnection != null) {
+                        targetConnection.rollback();
+                    }
+                }
             }
             log.line("FIM registros=%d vinculos=%d profundidade_maxima=%d"
                     .formatted(totals.records(), totals.links(), totals.depth()));
@@ -192,13 +244,54 @@ public final class Main {
         }
     }
 
+    private static Search.Name destinationName(Config config, Search.Name name) {
+        if (config.target() != null && name.schema().equals(config.source().schema())) {
+            return new Search.Name(config.target().schema(), name.table());
+        }
+        return name;
+    }
+
+    private static void writeDeletes(BufferedWriter script, LinkedHashMap<Search.Node, String> commands,
+                                     Map<Search.Node, Set<Search.Node>> parentsByChild, Search.Log log)
+            throws IOException {
+        var remainingChildren = new HashMap<Search.Node, Integer>();
+        commands.keySet().forEach(node -> remainingChildren.put(node, 0));
+        parentsByChild.forEach((child, parents) -> {
+            if (commands.containsKey(child)) {
+                parents.forEach(parent -> remainingChildren.computeIfPresent(parent, (node, count) -> count + 1));
+            }
+        });
+        var ready = new ArrayDeque<Search.Node>();
+        var reversed = commands.reversed();
+        reversed.keySet().stream().filter(node -> remainingChildren.get(node) == 0).forEach(ready::add);
+        while (!ready.isEmpty()) {
+            var child = ready.remove();
+            script.write(commands.get(child) + "\n");
+            for (var parent : parentsByChild.getOrDefault(child, Set.of())) {
+                Integer count = remainingChildren.computeIfPresent(parent, (node, current) -> current - 1);
+                if (count != null && count == 0) {
+                    ready.add(parent);
+                }
+            }
+        }
+        var blocked = reversed.keySet().stream().filter(node -> remainingChildren.get(node) > 0).toList();
+        if (!blocked.isEmpty()) {
+            log.line("DELETE_ORDEM_CICLICA registros=" + blocked.size());
+            script.write("\n-- Ciclo de FKs na origem: revise as restrições antes de executar os DELETEs abaixo.\n");
+            for (var node : blocked) {
+                script.write(commands.get(node) + "\n");
+            }
+        }
+    }
+
     private static final class InsertUnavailable extends Exception {
         InsertUnavailable(String message) {
             super(message);
         }
     }
 
-    private static String insert(Search.Table child, Object[] row, boolean sdo) throws IOException, InsertUnavailable {
+    private static String insert(Search.Name destination, Search.Table child, Object[] row, boolean sdo)
+            throws IOException, InsertUnavailable {
         var fields = new ArrayList<SqlScript.Field>();
         for (int i = 0; i < row.length; i++) {
             var column = child.fields().get(i);
@@ -224,7 +317,7 @@ public final class Main {
         if (fields.isEmpty()) {
             throw new InsertUnavailable("Nenhuma coluna disponível para o INSERT.");
         }
-        return SqlScript.insert(child.name().sql(), fields);
+        return SqlScript.insert(destination.sql(), fields);
     }
 
     private static Path file(Path directory, String prefix, String stamp, String extension) {

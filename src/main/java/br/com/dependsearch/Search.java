@@ -71,7 +71,7 @@ final class Search {
     }
 
     private record ForeignKey(Name child, String name) {}
-    private record Node(Name table, List<Object> key) {}
+    record Node(Name table, List<Object> key) {}
     private record Pending(Table table, List<Object> key, int depth) {}
     record Totals(long records, long links, int depth) {}
 
@@ -83,7 +83,7 @@ final class Search {
     @FunctionalInterface
     interface Export {
         boolean row(Table parent, List<Object> parentKey, Table child, List<Object> childKey,
-                    Object[] row, String fk, int depth, boolean first) throws IOException;
+                    Object[] row, String fk, int depth, boolean first) throws IOException, SQLException;
     }
 
     private final Connection connection;
@@ -284,14 +284,15 @@ final class Search {
         return values;
     }
 
-    void ddl(Writer disable, Writer restore) throws SQLException, IOException {
+    void ddl(Writer disable, Writer restore, java.util.function.UnaryOperator<Name> destinationName)
+            throws SQLException, IOException {
         var targets = loaded.stream().sorted(java.util.Comparator.comparing(Name::schema)
                 .thenComparing(Name::table)).toList();
         for (Name name : targets) {
             try (var statement = metadata(OUTGOING_QUERY, name.schema(), name.table());
                  var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    String prefix = "ALTER TABLE " + name.sql();
+                    String prefix = "ALTER TABLE " + destinationName.apply(name).sql();
                     String fk = Config.identifier(rows.getString(1));
                     String mode = "VALIDATED".equals(rows.getString(2)) ? "VALIDATE" : "NOVALIDATE";
                     disable.write(prefix + " DISABLE CONSTRAINT " + fk + ";\n");
@@ -311,14 +312,33 @@ final class Search {
     }
 
     static String selectSql(Table table, List<Object> key) throws IOException {
+        String from = table.name().sql() + (table.reportProjection().equals("*") ? "" : " p");
+        return "SELECT " + table.reportProjection() + " FROM " + from + " WHERE " + sqlKeyPredicate(table, key) + ";";
+    }
+
+    static String sqlKeyPredicate(Table table, List<Object> key) throws IOException {
         var predicates = new ArrayList<String>();
         for (int i = 0; i < key.size(); i++) {
             Oracle.Column column = table.keys().get(i);
             String value = SqlScript.expression(new SqlScript.Field(column, key.get(i)));
             predicates.add(column.name() + " = (" + value + ")");
         }
-        String from = table.name().sql() + (table.reportProjection().equals("*") ? "" : " p");
-        return "SELECT " + table.reportProjection() + " FROM " + from + " WHERE " + String.join(" AND ", predicates) + ";";
+        return String.join(" AND ", predicates);
+    }
+
+    boolean keyExists(Table source, Name targetName, List<Object> key) throws SQLException, IOException {
+        Table target = table(targetName, true);
+        if (target == null || !keySignature(source).equals(keySignature(target))) {
+            throw new IllegalArgumentException("PK incompatível no destino: " + targetName.sql() + ".");
+        }
+        String sql = "SELECT 1 FROM " + targetName.sql() + " p WHERE " + predicate(source) + " AND ROWNUM = 1";
+        try (var statement = keyed(sql, source.keys(), key); var rows = statement.executeQuery()) {
+            return rows.next();
+        }
+    }
+
+    private static Map<String, String> keySignature(Table table) {
+        return table.keys().stream().collect(Collectors.toMap(Oracle.Column::name, Oracle.Column::type));
     }
 
     private static Object rootValue(Oracle.Column column, JsonNode value) {

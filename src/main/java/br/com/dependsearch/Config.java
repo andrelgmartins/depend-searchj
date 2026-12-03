@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-record Config(Endpoint source, Path output, int batchSize, String oracleAuthentication,
+record Config(Endpoint source, Endpoint target, Path output, int batchSize, String oracleAuthentication,
               String oracleMode, String oracleConfigDir) {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -26,20 +26,13 @@ record Config(Endpoint source, Path output, int batchSize, String oracleAuthenti
     record Endpoint(String user, String schema, String dsn) {}
     record Root(String schema, String table, Map<String, JsonNode> values) {}
 
-    static Config read(Path path, Path output) throws IOException {
+    static Config read(Path path, Path output, boolean verifyTarget) throws IOException {
         JsonNode raw = JSON.readTree(path.toFile());
         if (raw == null || !raw.isObject()) {
             throw new IllegalArgumentException("Esperado um objeto JSON em " + path + ".");
         }
-        JsonNode source = raw.path("source");
-        if (!source.isObject()) {
-            throw new IllegalArgumentException("Informe o perfil source no JSON de conexão.");
-        }
-        if (source.has("password") || source.has("senha")) {
-            throw new IllegalArgumentException("Retire a senha do JSON. Ela será pedida no terminal.");
-        }
-        String user = text(source, "user", null);
-        var endpoint = new Endpoint(user, normalize(text(source, "schema", user)), dsn(source));
+        Endpoint source = endpoint(raw, "source");
+        Endpoint target = verifyTarget ? endpoint(raw, "target") : null;
         String auth = text(raw, "oracle_authentication", "password").toLowerCase(Locale.ROOT);
         if (!Set.of("password", "radius").contains(auth)) {
             throw new IllegalArgumentException("oracle_authentication deve ser password ou radius.");
@@ -57,7 +50,19 @@ record Config(Endpoint source, Path output, int batchSize, String oracleAuthenti
         Path directory = output == null ? base.resolve(text(raw, "output_directory", "saida")) : output;
         String net = raw.path("oracle_config_dir").isMissingNode() || raw.path("oracle_config_dir").isNull()
                 ? "" : base.resolve(text(raw, "oracle_config_dir", null)).normalize().toString();
-        return new Config(endpoint, directory, batch.asInt(500), auth, mode, net);
+        return new Config(source, target, directory, batch.asInt(500), auth, mode, net);
+    }
+
+    private static Endpoint endpoint(JsonNode raw, String profile) {
+        JsonNode endpoint = raw.path(profile);
+        if (!endpoint.isObject()) {
+            throw new IllegalArgumentException("Informe o perfil " + profile + " no JSON de conexão.");
+        }
+        if (endpoint.has("password") || endpoint.has("senha")) {
+            throw new IllegalArgumentException("Retire a senha do JSON. Ela será pedida no terminal.");
+        }
+        String user = text(endpoint, "user", null);
+        return new Endpoint(user, normalize(text(endpoint, "schema", user)), dsn(endpoint));
     }
 
     static List<Root> readRoots(Path path, String defaultSchema) throws IOException {

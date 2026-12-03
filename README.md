@@ -26,7 +26,9 @@ python -m depend_search --config config/conexoes.json --root config/raiz-pedido.
 
 Os arquivos de conexão e de raiz ficam em `javacode/config/` e `pycode/config/`. Os JSONs de conexão incluídos usam `"output_directory": "../saida"`, relativo à pasta do JSON. Assim, o Java grava em `javacode/saida/` e o Python em `pycode/saida/`. Os dois comandos aceitam `--output pasta` para definir outro diretório.
 
-O formato de conexão é o do Data Comparator. Pode usar o JSON existente, inclusive com `target` e `workbook`, pois só o perfil `source` é usado. O perfil aceita `dsn` ou `host`, `port` e `service_name`. O JSON da raiz informa `table` e `primaryKey`, com todas as colunas da PK. Sem `schema`, usa o esquema do perfil `source`. Para chaves grandes, valores numéricos também podem ser fornecidos como texto decimal. Datas usam texto ISO sem fuso, e RAW usa hexadecimal.
+O formato de conexão é o do Data Comparator. Os perfis `source` e `target` aceitam `dsn` ou `host`, `port` e `service_name`. O JSON da raiz informa `table` e `primaryKey`, com todas as colunas da PK. Sem `schema`, usa o esquema do perfil `source`. Para chaves grandes, valores numéricos também podem ser fornecidos como texto decimal. Datas usam texto ISO sem fuso, e RAW usa hexadecimal.
+
+Acrescente `--verify-target` ao comando Java ou Python para consultar o perfil `target` em modo somente leitura e gerar também `INSERTS_PARCIAL__*.sql`. A consulta usa todos os valores da PK dos INSERTs geráveis, uma vez por registro distinto em cada raiz. Com a opção, o SQL de carga, limpeza e FKs usa o esquema `target.schema` para as tabelas do esquema `source.schema`. Outros esquemas mantêm seus nomes. Os SELECTs do CSV continuam apontando para a origem. Sem a opção, o programa usa apenas `source` e gera os scripts completos de carga e limpeza.
 
 Para RADIUS, configure `oracle_authentication` como `radius`. O Python usa Thick com Oracle Client e `oracle_config_dir`, conforme o Comparator. No Java, o padrão é Thin com RADIUS configurado na conexão JDBC. Para OCI, informe `oracle_mode: thick` e configure as bibliotecas do Oracle Client e o perfil Oracle Net. `oracle_config_dir` e, no Python, `oracle_client_lib_dir` aceitam caminhos relativos ao JSON.
 
@@ -47,12 +49,14 @@ O console emite um bipe de 1 segundo ao fim de cada raiz, inclusive quando ela f
 
 ## Saída
 
-Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA`. Se a busca falhar depois de criar a pasta, ela recebe o nome `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA.incompleto`. Os cinco arquivos de uma busca concluída usam apenas o timestamp após `__` nos nomes.
+Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA`. Se a busca falhar depois de criar a pasta, ela recebe o nome `2026-11-30_18h05m42s_123456__IDALAB.PEDIDO_COMPRA.incompleto`. Os arquivos de uma busca concluída usam apenas o timestamp após `__` nos nomes.
 
 | Arquivo | Conteúdo |
 |---|---|
-| `DEPENDENCIAS__*.csv` | A primeira linha de dados é a raiz, com profundidade `0` e campos de pai e FK vazios. As demais linhas representam vínculos distintos pai-FK-filho, com as duas PKs, suas colunas e valores, profundidade, `SELECT` e `INSERT`. CSV UTF-8 com BOM, separado por ponto e vírgula, com campos SQL que podem ocupar várias linhas. Os valores das chaves são listas JSON de textos em ordem da PK, mantendo a precisão dos números. |
-| `INSERTS__*.sql` | Um comando por registro distinto com `INSERT` disponível, começando pela raiz, com os IDs da origem e SQL para SQL*Plus ou SQLcl. Um CLOB com conteúdo usa um bloco PL/SQL. |
+| `DEPENDENCIAS__*.csv` | A primeira linha de dados é a raiz, com profundidade `0` e campos de pai e FK vazios. As demais representam vínculos distintos pai-FK-filho, com as duas PKs, profundidade, `SELECT` e `INSERT`, inclusive para chaves já ocupadas. `status_destino` registra `AUSENTE` ou `PK_EXISTENTE` para registros verificados e fica vazio nos demais. CSV UTF-8 com BOM, separado por ponto e vírgula. Os valores das chaves são listas JSON de textos em ordem da PK. |
+| `INSERTS__*.sql` | Lote completo, com um comando por registro distinto com INSERT disponível, incluindo a raiz e as chaves já ocupadas. Preserva os IDs da origem. Um CLOB com conteúdo usa um bloco PL/SQL. |
+| `INSERTS_PARCIAL__*.sql` | Com `--verify-target`, contém apenas os INSERTs cujas PKs estavam ausentes no momento da consulta. |
+| `DELETES__*.sql` | Um DELETE por PK completa do lote de `INSERTS__*.sql`, incluindo a raiz e as chaves já ocupadas. Coloca filhos antes dos pais conforme os vínculos exportados e sinaliza ciclos. O arquivo não inclui `COMMIT`. |
 | `DESABILITAR_FKS__*.sql` | Desabilita as FKs habilitadas nas tabelas que recebem inserts, incluindo as que apontam para tabelas fora da exportação. |
 | `RESTAURAR_FKS__*.sql` | Restaura as mesmas FKs com `ENABLE VALIDATE` ou `ENABLE NOVALIDATE`, de acordo com a origem. |
 | `LOG__*.txt` | Início, raiz, tabelas ignoradas por falta de PK, contagem de registros incluindo a raiz, contagem de vínculos, profundidade máxima e eventual erro. Pastas terminadas em `.incompleto` contêm os arquivos parciais de execuções com erro. |
@@ -60,6 +64,10 @@ Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h0
 A busca segue FKs declaradas que apontam para PKs e inclui FKs desabilitadas. Pareia colunas compostas pela posição no dicionário e considera os esquemas visíveis para a conta. Uma tabela filha sem PK é registrada e fica fora da travessia. A busca usa uma sessão somente leitura e considera profundidade como a menor distância até o pai mais um salto pela FK registrada. Cada registro é expandido uma vez. Em ciclos, o CSV preserva o vínculo que fecha o ciclo. Quando ele aponta para a raiz, seu `INSERT` aparece apenas na linha de profundidade `0`.
 
 ## Aplicar no destino
+
+Para limpar e recarregar o lote, revise as chaves em `DELETES__*.sql` e use o `INSERTS__*.sql` completo após a limpeza. Uma chave ocupada pode pertencer a outro registro. Revise também FKs do destino, inclusive referências de registros de fora do lote e regras de exclusão em cascata.
+
+Para carregar apenas chaves ausentes, use `INSERTS_PARCIAL__*.sql` no passo 2. Consulte as ocorrências de `PK_EXISTENTE` no log antes da carga. Uma colisão na chave de um pai pode ligar filhos novos a um registro diferente no destino.
 
 1. Revise o `INSERTS__*.sql` e ajuste tanto os IDs das PKs quanto as referências de FK correspondentes. Verifique conflitos de chave para a raiz e seus dependentes, além das referências a pais fora da exportação que precisam existir no destino. Os scripts de FK usam o estado da origem como referência. Se algum estado foi alterado no destino, revise os dois scripts de FK.
 2. No SQL*Plus ou SQLcl conectado ao destino, execute `@DESABILITAR_FKS__<timestamp>.sql`, depois `@INSERTS__<timestamp>.sql`. Desabilitar FKs permite carregar os registros em qualquer ordem quanto a esses vínculos.

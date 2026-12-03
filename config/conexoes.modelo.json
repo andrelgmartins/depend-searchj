@@ -6,6 +6,13 @@
     "service_name": "SERVICE_NAME",
     "schema": "SCHEMA_NAME"
   },
+  "target": {
+    "user": "TARGET_USER_NAME",
+    "host": "TARGET_HOST",
+    "port": 1521,
+    "service_name": "TARGET_SERVICE_NAME",
+    "schema": "TARGET_SCHEMA_NAME"
+  },
   "oracle_authentication": "radius",
   "oracle_mode": "thin",
   "output_directory": "../saida",
