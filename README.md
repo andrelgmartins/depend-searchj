@@ -34,6 +34,42 @@ Para revisar comandos que atingem esquemas fora dos previstos, adicione ao JSON 
 
 Para RADIUS, configure `oracle_authentication` como `radius`. O Python usa Thick com Oracle Client e `oracle_config_dir`, conforme o Comparator. No Java, o padrão é Thin com RADIUS configurado na conexão JDBC. Para OCI, informe `oracle_mode: thick` e configure as bibliotecas do Oracle Client e o perfil Oracle Net. `oracle_config_dir` e, no Python, `oracle_client_lib_dir` aceitam caminhos relativos ao JSON.
 
+### Keepalive em conexões Oracle
+
+Se uma conexão já estabelecida cair após um período de inatividade, configure `EXPIRE_TIME` no descritor Oracle Net. O valor é em minutos. No exemplo, os dois perfis usam um intervalo de 2 minutos. [Referência do Oracle Net](https://docs.oracle.com/en/database/oracle/oracle-database/26/netrf/local-naming-parameters-in-tns-ora-file.html)
+
+```json
+{
+  "source": {
+    "user": "IDALAB",
+    "schema": "IDALAB",
+    "dsn": "(DESCRIPTION=(EXPIRE_TIME=2)(ADDRESS=(PROTOCOL=TCP)(HOST=oracle-origem.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=IDASOURCE)))"
+  },
+  "target": {
+    "user": "IDALAB",
+    "schema": "IDALAB",
+    "dsn": "(DESCRIPTION=(EXPIRE_TIME=2)(ADDRESS=(PROTOCOL=TCP)(HOST=oracle-destino.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=IDATARGET)))"
+  },
+  "oracle_authentication": "password",
+  "oracle_mode": "thin",
+  "expected_schemas": ["IDALAB"],
+  "output_directory": "../saida",
+  "fetch_batch_size": 500
+}
+```
+
+No seu `conexoes.json`, substitua `host`, `port` e `service_name` por `dsn` nos perfis em que precisar de keepalive. Preencha o descritor com os dados reais e preserve as configurações de autenticação e modo Oracle já usadas. O perfil `target` só é usado com `--verify-target`.
+
+O keepalive atua depois que a conexão é estabelecida. Se o timeout ocorrer na abertura da conexão ou ao aguardar a resposta de uma consulta, investigue o timeout dessa etapa.
+
+#### Heartbeat SQL do Depend Search
+
+Se a conexão já aberta continuar caindo durante a inatividade, adicione `"heartbeat_seconds": 60` no nível principal do `conexoes.json`. A opção funciona em Java e Python. Omitir o campo ou usar `0` desativa a consulta periódica.
+
+Cada sessão envia `SELECT 1 FROM DUAL` na própria conexão quando ela está livre e passa o intervalo sem executar uma consulta. A origem e o destino são acompanhados separadamente. O destino só é conectado com `--verify-target`. Depois de um heartbeat fora de uma busca, o programa encerra a transação antes de iniciar a próxima. Durante a busca, o heartbeat preserva a transação somente leitura.
+
+O log registra o intervalo configurado. Uma falha aparece como `HEARTBEAT_FALHOU`, com a identificação da sessão e o erro do driver. O programa considera a sessão indisponível. Se uma busca estiver em andamento, a saída fica em `.incompleto`. Ela precisa ser iniciada novamente para usar uma nova sessão.
+
 ### Buscar várias raízes
 
 `--root` aceita um objeto JSON para uma busca individual ou uma lista de objetos para uma busca em lote. Por exemplo, grave este conteúdo em `config/raizes.json` e passe `--root config/raizes.json` no comando da versão em uso.

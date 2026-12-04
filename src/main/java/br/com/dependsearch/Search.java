@@ -91,7 +91,7 @@ final class Search {
                     Object[] row, String fk, int depth, boolean first) throws IOException, SQLException;
     }
 
-    private final Connection connection;
+    private final OracleSession session;
     private final int batchSize;
     private final Log log;
     private final boolean sdo;
@@ -99,8 +99,8 @@ final class Search {
     private final Map<Name, Map<ForeignKey, List<String>>> incoming = new HashMap<>();
     private final Set<Name> loaded = new HashSet<>();
 
-    Search(Connection connection, int batchSize, Log log, boolean sdo) {
-        this.connection = connection;
+    Search(OracleSession session, int batchSize, Log log, boolean sdo) {
+        this.session = session;
         this.batchSize = batchSize;
         this.log = log;
         this.sdo = sdo;
@@ -114,7 +114,8 @@ final class Search {
         Config.identifier(name.table());
         String pk = null;
         var names = new ArrayList<String>();
-        try (var statement = metadata(PK_QUERY, name.schema(), name.table());
+        try (var activity = session.use();
+             var statement = metadata(activity.connection(), PK_QUERY, name.schema(), name.table());
              var rows = statement.executeQuery()) {
             while (rows.next()) {
                 pk = rows.getString(1);
@@ -126,7 +127,10 @@ final class Search {
             tables.put(name, null);
             return null;
         }
-        var metadata = Oracle.columns(connection, name.schema(), name.table());
+        Map<String, Oracle.Column> metadata;
+        try (var activity = session.use()) {
+            metadata = Oracle.columns(activity.connection(), name.schema(), name.table());
+        }
         var keys = new ArrayList<Oracle.Column>();
         for (String column : names) {
             Oracle.Column key = metadata.get(column);
@@ -186,7 +190,8 @@ final class Search {
             return result;
         }
         result = new LinkedHashMap<>();
-        try (var statement = metadata(INCOMING_QUERY, parent.name().schema(), parent.pk());
+        try (var activity = session.use();
+             var statement = metadata(activity.connection(), INCOMING_QUERY, parent.name().schema(), parent.pk());
              var rows = statement.executeQuery()) {
             while (rows.next()) {
                 var fk = new ForeignKey(new Name(rows.getString(1), rows.getString(2)), rows.getString(3));
@@ -208,7 +213,9 @@ final class Search {
                 .map(column -> rootValue(column, supplied.get(column.name()))).toList();
         String selected = projection(table, "p");
         String sql = "SELECT " + selected + " FROM " + table.name().sql() + " p WHERE " + predicate(table);
-        try (var statement = keyed(sql, table.keys(), arguments); var rows = statement.executeQuery()) {
+        try (var activity = session.use();
+             var statement = keyed(activity.connection(), sql, table.keys(), arguments);
+             var rows = statement.executeQuery()) {
             if (!rows.next()) {
                 throw new IllegalArgumentException("Registro raiz não encontrado em " + table.name().sql() + ".");
             }
@@ -248,10 +255,15 @@ final class Search {
                         + child.name().sql() + " c ON " + String.join(" AND ", entry.getValue())
                         + " WHERE " + predicate(parent) + " ORDER BY " + order;
                 var matched = new HashSet<List<Object>>();
-                try (var statement = keyed(sql, parent.keys(), current.key());
-                     var rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        Object[] values = readRow(child, rows);
+                try (var query = queryChildren(sql, parent.keys(), current.key())) {
+                    while (true) {
+                        Object[] values;
+                        try (var ignored = session.fetch()) {
+                            if (!query.rows().next()) {
+                                break;
+                            }
+                            values = readRow(child, query.rows());
+                        }
                         List<Object> childKey = child.keyOf(values);
                         if (!matched.add(childKey)) {
                             throw new IllegalArgumentException("PK duplicada em " + child.name().sql()
@@ -271,6 +283,33 @@ final class Search {
             }
         }
         return new Totals(visited.size(), links, maxDepth);
+    }
+
+    private record ChildQuery(OracleSession session, PreparedStatement statement, ResultSet rows)
+            implements AutoCloseable {
+        @Override
+        public void close() throws SQLException {
+            try (var ignored = session.cleanup(); statement; rows) {
+                // Close the result set and statement while holding the session lock.
+            }
+        }
+    }
+
+    private ChildQuery queryChildren(String sql, List<Oracle.Column> columns, List<Object> key)
+            throws SQLException {
+        try (var activity = session.use()) {
+            var statement = keyed(activity.connection(), sql, columns, key);
+            try {
+                return new ChildQuery(session, statement, statement.executeQuery());
+            } catch (SQLException | RuntimeException error) {
+                try {
+                    statement.close();
+                } catch (SQLException cleanupError) {
+                    error.addSuppressed(cleanupError);
+                }
+                throw error;
+            }
+        }
     }
 
     private String projection(Table table, String alias) {
@@ -295,7 +334,8 @@ final class Search {
         var targets = loaded.stream().sorted(java.util.Comparator.comparing(Name::schema)
                 .thenComparing(Name::table)).toList();
         for (Name name : targets) {
-            try (var statement = metadata(OUTGOING_QUERY, name.schema(), name.table());
+            try (var activity = session.use();
+                 var statement = metadata(activity.connection(), OUTGOING_QUERY, name.schema(), name.table());
                  var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     Name table = destinationName.apply(name);
@@ -343,7 +383,9 @@ final class Search {
             throw new IllegalArgumentException("PK incompatível no destino: " + targetName.sql() + ".");
         }
         String sql = "SELECT 1 FROM " + targetName.sql() + " p WHERE " + predicate(source) + " AND ROWNUM = 1";
-        try (var statement = keyed(sql, source.keys(), key); var rows = statement.executeQuery()) {
+        try (var activity = session.use();
+             var statement = keyed(activity.connection(), sql, source.keys(), key);
+             var rows = statement.executeQuery()) {
             return rows.next();
         }
     }
@@ -384,7 +426,8 @@ final class Search {
         };
     }
 
-    private PreparedStatement metadata(String sql, String first, String second) throws SQLException {
+    private PreparedStatement metadata(Connection connection, String sql, String first, String second)
+            throws SQLException {
         var statement = connection.prepareStatement(sql);
         try {
             statement.setString(1, first);
@@ -396,7 +439,7 @@ final class Search {
         }
     }
 
-    private PreparedStatement keyed(String sql, List<Oracle.Column> columns, List<Object> values)
+    private PreparedStatement keyed(Connection connection, String sql, List<Oracle.Column> columns, List<Object> values)
             throws SQLException {
         var statement = connection.prepareStatement(sql);
         try {

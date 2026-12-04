@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 record Config(Endpoint source, Endpoint target, Path output, int batchSize, String oracleAuthentication,
-              String oracleMode, String oracleConfigDir, Set<String> expectedSchemas) {
+              String oracleMode, String oracleConfigDir, Set<String> expectedSchemas, int heartbeatSeconds) {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -47,12 +47,17 @@ record Config(Endpoint source, Endpoint target, Path output, int batchSize, Stri
                 || batch.intValue() < 1)) {
             throw new IllegalArgumentException("fetch_batch_size deve ser um inteiro positivo.");
         }
+        JsonNode heartbeat = raw.path("heartbeat_seconds");
+        if (!heartbeat.isMissingNode() && (!heartbeat.isIntegralNumber() || !heartbeat.canConvertToInt()
+                || heartbeat.intValue() < 0)) {
+            throw new IllegalArgumentException("heartbeat_seconds deve ser um inteiro não negativo.");
+        }
         Path base = path.toAbsolutePath().getParent();
         Path directory = output == null ? base.resolve(text(raw, "output_directory", "saida")) : output;
         String net = raw.path("oracle_config_dir").isMissingNode() || raw.path("oracle_config_dir").isNull()
                 ? "" : base.resolve(text(raw, "oracle_config_dir", null)).normalize().toString();
         return new Config(source, target, directory, batch.asInt(500), auth, mode, net,
-                expectedSchemas(raw.path("expected_schemas")));
+                expectedSchemas(raw.path("expected_schemas")), heartbeat.asInt(0));
     }
 
     private static Set<String> expectedSchemas(JsonNode value) {

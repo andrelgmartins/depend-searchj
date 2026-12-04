@@ -6,7 +6,6 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -77,8 +76,11 @@ public final class Main {
                 throw new IllegalArgumentException("Execute em um terminal para informar a credencial sem eco.");
             }
             int status;
-            try (var connection = Oracle.connect(config, config.source(), console, "origem");
-                 var target = config.target() == null ? null : Oracle.connect(config, config.target(), console, "destino")) {
+            try (var connection = new OracleSession(Oracle.connect(config, config.source(), console, "origem"),
+                         "origem", config.heartbeatSeconds());
+                 var target = config.target() == null ? null
+                         : new OracleSession(Oracle.connect(config, config.target(), console, "destino"),
+                                 "destino", config.heartbeatSeconds())) {
                 status = runBatch(config, roots, connection, target, sdo == null || sdo);
             }
             ConsoleBeep.batchCompleted();
@@ -91,7 +93,7 @@ public final class Main {
         }
     }
 
-    private static int runBatch(Config config, List<Config.Root> roots, Connection connection, Connection target,
+    private static int runBatch(Config config, List<Config.Root> roots, OracleSession connection, OracleSession target,
                                 boolean sdo) {
         int failures = 0;
         for (int i = 0; i < roots.size(); i++) {
@@ -112,7 +114,7 @@ public final class Main {
         return failures == 0 ? 0 : 1;
     }
 
-    private static Path run(Config config, Config.Root request, Connection connection, Connection targetConnection,
+    private static Path run(Config config, Config.Root request, OracleSession connection, OracleSession targetConnection,
                             boolean sdo) throws Exception {
         var name = new Search.Name(request.schema(), request.table());
         Files.createDirectories(config.output());
@@ -142,12 +144,12 @@ public final class Main {
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         try {
             log.line("INICIO");
+            if (config.heartbeatSeconds() > 0) {
+                log.line("HEARTBEAT intervalo_segundos=" + config.heartbeatSeconds());
+            }
             Search.Totals totals;
-            try {
-                Oracle.startSnapshot(connection);
-                if (targetConnection != null) {
-                    Oracle.startSnapshot(targetConnection);
-                }
+            try (var sourceSnapshot = connection.snapshot();
+                 var targetSnapshot = targetConnection == null ? null : targetConnection.snapshot()) {
                 var target = targetConnection == null ? null : new Search(targetConnection, config.batchSize(), log, sdo);
                 var search = new Search(connection, config.batchSize(), log, sdo);
                 var root = search.table(name, true);
@@ -227,14 +229,6 @@ public final class Main {
                     UnaryOperator<Search.Name> mapDestination = table -> destinationName(config, table);
                     writeDeletes(delete, deletes, parentsByChild, log, mapDestination, review);
                     search.ddl(disable, restore, mapDestination, review);
-                }
-            } finally {
-                try {
-                    connection.rollback();
-                } finally {
-                    if (targetConnection != null) {
-                        targetConnection.rollback();
-                    }
                 }
             }
             log.line("FIM registros=%d vinculos=%d profundidade_maxima=%d"

@@ -16,6 +16,7 @@
   "oracle_authentication": "radius",
   "oracle_mode": "thin",
   "expected_schemas": ["SCHEMA_NAME", "TARGET_SCHEMA_NAME"],
+  "heartbeat_seconds": 0,
   "output_directory": "../saida",
   "fetch_batch_size": 500
 }
