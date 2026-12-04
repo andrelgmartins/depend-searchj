@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -16,7 +17,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 record Config(Endpoint source, Endpoint target, Path output, int batchSize, String oracleAuthentication,
-              String oracleMode, String oracleConfigDir) {
+              String oracleMode, String oracleConfigDir, Set<String> expectedSchemas) {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -50,7 +51,25 @@ record Config(Endpoint source, Endpoint target, Path output, int batchSize, Stri
         Path directory = output == null ? base.resolve(text(raw, "output_directory", "saida")) : output;
         String net = raw.path("oracle_config_dir").isMissingNode() || raw.path("oracle_config_dir").isNull()
                 ? "" : base.resolve(text(raw, "oracle_config_dir", null)).normalize().toString();
-        return new Config(source, target, directory, batch.asInt(500), auth, mode, net);
+        return new Config(source, target, directory, batch.asInt(500), auth, mode, net,
+                expectedSchemas(raw.path("expected_schemas")));
+    }
+
+    private static Set<String> expectedSchemas(JsonNode value) {
+        if (value.isMissingNode()) {
+            return null;
+        }
+        if (!value.isArray()) {
+            throw new IllegalArgumentException("expected_schemas deve ser uma lista de nomes de esquemas Oracle.");
+        }
+        var schemas = new HashSet<String>();
+        for (JsonNode schema : value) {
+            if (!schema.isTextual()) {
+                throw new IllegalArgumentException("expected_schemas deve conter apenas nomes de esquemas Oracle.");
+            }
+            schemas.add(normalize(schema.asText()));
+        }
+        return Set.copyOf(schemas);
     }
 
     private static Endpoint endpoint(JsonNode raw, String profile) {

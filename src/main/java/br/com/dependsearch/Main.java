@@ -13,12 +13,14 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 public final class Main {
     private static final DateTimeFormatter RUN_ID =
@@ -160,7 +162,9 @@ public final class Main {
                      var delete = script(file(staging, "DELETES", stamp, "sql"));
                      var partial = target == null ? null : script(file(staging, "INSERTS_PARCIAL", stamp, "sql"));
                      var disable = script(file(staging, "DESABILITAR_FKS", stamp, "sql"));
-                     var restore = script(file(staging, "RESTAURAR_FKS", stamp, "sql"))) {
+                     var restore = script(file(staging, "RESTAURAR_FKS", stamp, "sql"));
+                     var review = new UnexpectedSchemaReview(config.expectedSchemas(),
+                             file(staging, "ESQUEMAS_NAO_PREVISTOS", stamp, "sql"), log)) {
                     csv.row("esquema", "tabela", "pk", "colunas_chave", "valores_chave", "fk",
                             "esquema_pai", "tabela_pai", "pk_pai", "colunas_chave_pai", "valores_chave_pai",
                             "profundidade", "sql_select", "sql_insert", "status_destino");
@@ -198,6 +202,7 @@ public final class Main {
                         boolean exportable = first && !insert.isEmpty();
                         if (exportable) {
                             load.write(insert + "\n\n");
+                            review.record("INSERTS", targetName, insert);
                             deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE "
                                     + Search.sqlKeyPredicate(child, childKey) + ";");
                             if (target != null) {
@@ -207,6 +212,7 @@ public final class Main {
                                 } else {
                                     statuses.put(node, "AUSENTE");
                                     partial.write(insert + "\n\n");
+                                    review.record("INSERTS_PARCIAL", targetName, insert);
                                 }
                             }
                         }
@@ -218,8 +224,9 @@ public final class Main {
                                 depth, Search.selectSql(child, childKey), insert, statuses.get(node));
                         return exportable;
                     });
-                    writeDeletes(delete, deletes, parentsByChild, log);
-                    search.ddl(disable, restore, table -> destinationName(config, table));
+                    UnaryOperator<Search.Name> mapDestination = table -> destinationName(config, table);
+                    writeDeletes(delete, deletes, parentsByChild, log, mapDestination, review);
+                    search.ddl(disable, restore, mapDestination, review);
                 }
             } finally {
                 try {
@@ -252,7 +259,8 @@ public final class Main {
     }
 
     private static void writeDeletes(BufferedWriter script, LinkedHashMap<Search.Node, String> commands,
-                                     Map<Search.Node, Set<Search.Node>> parentsByChild, Search.Log log)
+                                     Map<Search.Node, Set<Search.Node>> parentsByChild, Search.Log log,
+                                     UnaryOperator<Search.Name> destination, Search.ScriptReview review)
             throws IOException {
         var remainingChildren = new HashMap<Search.Node, Integer>();
         commands.keySet().forEach(node -> remainingChildren.put(node, 0));
@@ -266,7 +274,9 @@ public final class Main {
         reversed.keySet().stream().filter(node -> remainingChildren.get(node) == 0).forEach(ready::add);
         while (!ready.isEmpty()) {
             var child = ready.remove();
-            script.write(commands.get(child) + "\n");
+            String sql = commands.get(child);
+            script.write(sql + "\n");
+            review.record("DELETES", destination.apply(child.table()), sql);
             for (var parent : parentsByChild.getOrDefault(child, Set.of())) {
                 Integer count = remainingChildren.computeIfPresent(parent, (node, current) -> current - 1);
                 if (count != null && count == 0) {
@@ -279,7 +289,51 @@ public final class Main {
             log.line("DELETE_ORDEM_CICLICA registros=" + blocked.size());
             script.write("\n-- Ciclo de FKs na origem: revise as restrições antes de executar os DELETEs abaixo.\n");
             for (var node : blocked) {
-                script.write(commands.get(node) + "\n");
+                String sql = commands.get(node);
+                script.write(sql + "\n");
+                review.record("DELETES", destination.apply(node.table()), sql);
+            }
+        }
+    }
+
+    private static final class UnexpectedSchemaReview implements Search.ScriptReview, AutoCloseable {
+        private record Entry(String kind, Search.Name table) {}
+
+        private final Set<String> expected;
+        private final Path path;
+        private final Search.Log log;
+        private final Set<Entry> reported = new HashSet<>();
+        private BufferedWriter output;
+
+        UnexpectedSchemaReview(Set<String> expected, Path path, Search.Log log) {
+            this.expected = expected;
+            this.path = path;
+            this.log = log;
+        }
+
+        @Override
+        public void record(String kind, Search.Name table, String sql) throws IOException {
+            if (expected == null || expected.contains(table.schema())) {
+                return;
+            }
+            if (reported.add(new Entry(kind, table))) {
+                log.line("ESQUEMA_NAO_PREVISTO " + table.sql() + " script=" + kind);
+            }
+            if (output == null) {
+                output = Files.newBufferedWriter(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                output.write("-- Cópia para revisão. Cada bloco identifica seu arquivo de origem.\n\n");
+            }
+            output.write("-- " + kind + " | " + table.sql() + "\n");
+            for (var lines = sql.lines().iterator(); lines.hasNext();) {
+                output.write("-- " + lines.next() + "\n");
+            }
+            output.write("\n");
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (output != null) {
+                output.close();
             }
         }
     }

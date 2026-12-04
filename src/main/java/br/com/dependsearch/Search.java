@@ -81,6 +81,11 @@ final class Search {
     }
 
     @FunctionalInterface
+    interface ScriptReview {
+        void record(String kind, Name table, String sql) throws IOException;
+    }
+
+    @FunctionalInterface
     interface Export {
         boolean row(Table parent, List<Object> parentKey, Table child, List<Object> childKey,
                     Object[] row, String fk, int depth, boolean first) throws IOException, SQLException;
@@ -284,7 +289,8 @@ final class Search {
         return values;
     }
 
-    void ddl(Writer disable, Writer restore, java.util.function.UnaryOperator<Name> destinationName)
+    void ddl(Writer disable, Writer restore, java.util.function.UnaryOperator<Name> destinationName,
+             ScriptReview review)
             throws SQLException, IOException {
         var targets = loaded.stream().sorted(java.util.Comparator.comparing(Name::schema)
                 .thenComparing(Name::table)).toList();
@@ -292,11 +298,16 @@ final class Search {
             try (var statement = metadata(OUTGOING_QUERY, name.schema(), name.table());
                  var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    String prefix = "ALTER TABLE " + destinationName.apply(name).sql();
+                    Name table = destinationName.apply(name);
+                    String prefix = "ALTER TABLE " + table.sql();
                     String fk = Config.identifier(rows.getString(1));
                     String mode = "VALIDATED".equals(rows.getString(2)) ? "VALIDATE" : "NOVALIDATE";
-                    disable.write(prefix + " DISABLE CONSTRAINT " + fk + ";\n");
-                    restore.write(prefix + " ENABLE " + mode + " CONSTRAINT " + fk + ";\n");
+                    String disableSql = prefix + " DISABLE CONSTRAINT " + fk + ";";
+                    String restoreSql = prefix + " ENABLE " + mode + " CONSTRAINT " + fk + ";";
+                    disable.write(disableSql + "\n");
+                    restore.write(restoreSql + "\n");
+                    review.record("DESABILITAR_FKS", table, disableSql);
+                    review.record("RESTAURAR_FKS", table, restoreSql);
                 }
             }
         }
