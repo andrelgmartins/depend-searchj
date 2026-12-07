@@ -170,6 +170,8 @@ public final class Main {
                 log.line("RAIZ " + name.sql() + " " + json(Search.keyValues(rootKey)));
                 try (var csv = new Csv(file(staging, "DEPENDENCIAS", stamp, "csv"));
                      var sdoKeys = sdoMode == SdoMode.ONLY ? new Csv(file(staging, "CHAVES_SDO", stamp, "csv")) : null;
+                     var sdoTables = sdo ? new Csv(file(staging, "TABELAS_SDO", stamp, "csv")) : null;
+                     var sdoLoad = sdo ? script(file(staging, "INSERTS_SELECT_SDO", stamp, "sql")) : null;
                      var load = script(file(staging, "INSERTS", stamp, "sql"));
                      var delete = script(file(staging, "DELETES", stamp, "sql"));
                      var partial = target == null ? null : script(file(staging, "INSERTS_PARCIAL", stamp, "sql"));
@@ -183,6 +185,11 @@ public final class Main {
                     if (sdoKeys != null) {
                         sdoKeys.row("tabela", "colunas_chave", "valores_chave");
                     }
+                    if (sdo) {
+                        sdoTables.row("esquema_origem", "tabela", "esquema_destino");
+                        sdoLoad.write("-- Troque cada {{ORIGEM.ESQUEMA}} pelo esquema em que as tabelas foram importadas.\n"
+                                + "-- Execute no banco de destino como alternativa aos INSERTs das mesmas linhas.\n\n");
+                    }
                     delete.write("-- Limpeza do lote completo por PK, inclusive chaves já ocupadas.\n\n");
                     if (partial != null) {
                         partial.write("-- Chaves ausentes na verificação. Revise colisões de PK no log antes da carga.\n\n");
@@ -190,6 +197,7 @@ public final class Main {
                     var deletes = new LinkedHashMap<Search.Node, String>();
                     var parentsByChild = new HashMap<Search.Node, Set<Search.Node>>();
                     var statuses = new HashMap<Search.Node, String>();
+                    var listedSdoTables = new HashSet<Search.Name>();
                     totals = search.traversal(root, rootKey, rootRow, (parent, parentKey, child, childKey, row, fk,
                                                                depth, first) -> {
                         boolean rootEntry = parent == null;
@@ -204,6 +212,10 @@ public final class Main {
                             }
                         }
                         var targetName = destinationName(config, child.name());
+                        boolean spatial = sdo && child.hasGeometry();
+                        if (spatial && listedSdoTables.add(child.name())) {
+                            sdoTables.row(child.name().schema(), child.name().table(), targetName.schema());
+                        }
                         String insert = "";
                         if (!closesOnRoot && (sdoMode != SdoMode.ONLY || child.hasGeometry())) {
                             try {
@@ -222,8 +234,13 @@ public final class Main {
                                 sdoKeys.row(targetName.sql(), childColumns, childValues);
                             }
                             review.record("INSERTS", targetName, insert);
-                            deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE "
-                                    + Search.sqlKeyPredicate(child, childKey) + ";");
+                            String keyPredicate = Search.sqlKeyPredicate(child, childKey);
+                            if (spatial) {
+                                String command = sdoInsertSelect(child, targetName, keyPredicate);
+                                sdoLoad.write(command + "\n\n");
+                                review.record("INSERTS_SELECT_SDO", targetName, command);
+                            }
+                            deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE " + keyPredicate + ";");
                             if (target != null) {
                                 if (target.keyExists(child, targetName, childKey)) {
                                     statuses.put(node, "PK_EXISTENTE");
@@ -356,6 +373,16 @@ public final class Main {
         InsertUnavailable(String message) {
             super(message);
         }
+    }
+
+    private static String sdoInsertSelect(Search.Table source, Search.Name destination, String keyPredicate) {
+        String columns = String.join(",\n    ", source.fields().stream()
+                .filter(column -> !column.virtual() && Oracle.supportsType(column.type(), true))
+                .map(Oracle.Column::name).toList());
+        return "INSERT INTO " + destination.sql() + " (\n    " + columns + "\n)\n"
+                + "SELECT\n    " + columns + "\n"
+                + "FROM {{ORIGEM." + source.name().schema() + "}}." + source.name().table() + "\n"
+                + "WHERE " + keyPredicate + ";";
     }
 
     private static String insert(Search.Name destination, Search.Table child, Object[] row, boolean sdo)
