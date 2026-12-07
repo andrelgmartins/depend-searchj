@@ -56,7 +56,7 @@ final class Search {
     }
 
     record Table(Name name, String pk, List<Oracle.Column> keys, List<Oracle.Column> fields,
-                 List<Integer> positions, String reportProjection) {
+                 List<Integer> positions, boolean hasGeometry, String reportProjection) {
         List<Object> keyOf(Object[] row) {
             var key = new ArrayList<Object>(positions.size());
             for (int index : positions) {
@@ -161,16 +161,14 @@ final class Search {
             }
             fields.add(column);
         }
+        boolean hasGeometry = metadata.values().stream().anyMatch(column -> Oracle.GEOMETRY_TYPE.equals(column.type()));
         var result = new Table(name, pk, keys, fields, keys.stream().map(fields::indexOf).toList(),
-                reportProjection(metadata, keys));
+                hasGeometry, hasGeometry ? reportProjection(metadata, keys) : "*");
         tables.put(name, result);
         return result;
     }
 
     private String reportProjection(Map<String, Oracle.Column> metadata, List<Oracle.Column> keys) {
-        if (metadata.values().stream().noneMatch(column -> Oracle.GEOMETRY_TYPE.equals(column.type()))) {
-            return "*";
-        }
         String selected = metadata.values().stream()
                 .filter(column -> sdo || !Oracle.GEOMETRY_TYPE.equals(column.type()))
                 .filter(column -> column.columnId() != null || Oracle.GEOMETRY_TYPE.equals(column.type()))

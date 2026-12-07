@@ -31,9 +31,12 @@ public final class Main {
             WHENEVER SQLERROR EXIT FAILURE ROLLBACK
             """;
     private static final String USAGE =
-            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta] [--sdo|--no-sdo] [--verify-target]\n"
+            "Uso: java -jar depend-search-0.1.0.jar --config conexoes.json --root raiz-ou-lista.json [--output pasta] [--sdo|--no-sdo|--sdo-only] [--verify-target]\n"
                     + "--sdo habilita a exportação de geometrias (padrão); --no-sdo omite geometrias.\n"
+                    + "--sdo-only gera scripts somente para tabelas com SDO_GEOMETRY.\n"
                     + "--verify-target verifica o destino e gera INSERTS_PARCIAL.";
+
+    private enum SdoMode { INCLUDE, EXCLUDE, ONLY }
 
     private Main() {}
 
@@ -44,7 +47,7 @@ public final class Main {
         }
         try {
             var options = new LinkedHashMap<String, Path>();
-            Boolean sdo = null;
+            SdoMode sdoMode = null;
             boolean verifyTarget = false;
             for (int i = 0; i < args.length; i++) {
                 String option = args[i];
@@ -52,12 +55,17 @@ public final class Main {
                     verifyTarget = true;
                     continue;
                 }
-                if (option.equals("--sdo") || option.equals("--no-sdo")) {
-                    boolean enabled = option.equals("--sdo");
-                    if (sdo != null && sdo != enabled) {
-                        throw new IllegalArgumentException("Use apenas uma das opções --sdo e --no-sdo.");
+                SdoMode mode = switch (option) {
+                    case "--sdo" -> SdoMode.INCLUDE;
+                    case "--no-sdo" -> SdoMode.EXCLUDE;
+                    case "--sdo-only" -> SdoMode.ONLY;
+                    default -> null;
+                };
+                if (mode != null) {
+                    if (sdoMode != null && sdoMode != mode) {
+                        throw new IllegalArgumentException("Use apenas uma das opções --sdo, --no-sdo e --sdo-only.");
                     }
-                    sdo = enabled;
+                    sdoMode = mode;
                     continue;
                 }
                 if (!Set.of("--config", "--root", "--output").contains(option) || i + 1 >= args.length
@@ -81,7 +89,7 @@ public final class Main {
                  var target = config.target() == null ? null
                          : new OracleSession(Oracle.connect(config, config.target(), console, "destino"),
                                  "destino", config.heartbeatSeconds())) {
-                status = runBatch(config, roots, connection, target, sdo == null || sdo);
+                status = runBatch(config, roots, connection, target, sdoMode == null ? SdoMode.INCLUDE : sdoMode);
             }
             ConsoleBeep.batchCompleted();
             if (status != 0) {
@@ -94,14 +102,14 @@ public final class Main {
     }
 
     private static int runBatch(Config config, List<Config.Root> roots, OracleSession connection, OracleSession target,
-                                boolean sdo) {
+                                SdoMode sdoMode) {
         int failures = 0;
         for (int i = 0; i < roots.size(); i++) {
             Config.Root root = roots.get(i);
             String prefix = roots.size() > 1
                     ? "[%d/%d] %s.%s ".formatted(i + 1, roots.size(), root.schema(), root.table()) : "";
             try {
-                System.out.println(prefix + "Saída: " + run(config, root, connection, target, sdo).toAbsolutePath());
+                System.out.println(prefix + "Saída: " + run(config, root, connection, target, sdoMode).toAbsolutePath());
             } catch (Exception error) {
                 failures++;
                 System.err.println(prefix + "Erro: " + error.getMessage());
@@ -115,8 +123,9 @@ public final class Main {
     }
 
     private static Path run(Config config, Config.Root request, OracleSession connection, OracleSession targetConnection,
-                            boolean sdo) throws Exception {
+                            SdoMode sdoMode) throws Exception {
         var name = new Search.Name(request.schema(), request.table());
+        boolean sdo = sdoMode != SdoMode.EXCLUDE;
         Files.createDirectories(config.output());
         LocalDateTime time = LocalDateTime.now();
         String stamp;
@@ -160,6 +169,7 @@ public final class Main {
                 var rootKey = root.keyOf(rootRow);
                 log.line("RAIZ " + name.sql() + " " + json(Search.keyValues(rootKey)));
                 try (var csv = new Csv(file(staging, "DEPENDENCIAS", stamp, "csv"));
+                     var sdoKeys = sdoMode == SdoMode.ONLY ? new Csv(file(staging, "CHAVES_SDO", stamp, "csv")) : null;
                      var load = script(file(staging, "INSERTS", stamp, "sql"));
                      var delete = script(file(staging, "DELETES", stamp, "sql"));
                      var partial = target == null ? null : script(file(staging, "INSERTS_PARCIAL", stamp, "sql"));
@@ -170,6 +180,9 @@ public final class Main {
                     csv.row("esquema", "tabela", "pk", "colunas_chave", "valores_chave", "fk",
                             "esquema_pai", "tabela_pai", "pk_pai", "colunas_chave_pai", "valores_chave_pai",
                             "profundidade", "sql_select", "sql_insert", "status_destino");
+                    if (sdoKeys != null) {
+                        sdoKeys.row("tabela", "colunas_chave", "valores_chave");
+                    }
                     delete.write("-- Limpeza do lote completo por PK, inclusive chaves já ocupadas.\n\n");
                     if (partial != null) {
                         partial.write("-- Chaves ausentes na verificação. Revise colisões de PK no log antes da carga.\n\n");
@@ -181,6 +194,7 @@ public final class Main {
                                                                depth, first) -> {
                         boolean rootEntry = parent == null;
                         boolean closesOnRoot = !rootEntry && child.name().equals(name) && childKey.equals(rootKey);
+                        String childColumns = json(Search.columnNames(child));
                         String childValues = json(Search.keyValues(childKey));
                         var node = new Search.Node(child.name(), childKey);
                         if (!rootEntry) {
@@ -191,7 +205,7 @@ public final class Main {
                         }
                         var targetName = destinationName(config, child.name());
                         String insert = "";
-                        if (!closesOnRoot) {
+                        if (!closesOnRoot && (sdoMode != SdoMode.ONLY || child.hasGeometry())) {
                             try {
                                 insert = insert(targetName, child, row, sdo);
                             } catch (InsertUnavailable error) {
@@ -204,6 +218,9 @@ public final class Main {
                         boolean exportable = first && !insert.isEmpty();
                         if (exportable) {
                             load.write(insert + "\n\n");
+                            if (sdoKeys != null) {
+                                sdoKeys.row(targetName.sql(), childColumns, childValues);
+                            }
                             review.record("INSERTS", targetName, insert);
                             deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE "
                                     + Search.sqlKeyPredicate(child, childKey) + ";");
@@ -219,7 +236,7 @@ public final class Main {
                             }
                         }
                         csv.row(child.name().schema(), child.name().table(), child.pk(),
-                                json(Search.columnNames(child)), childValues, fk,
+                                childColumns, childValues, fk,
                                 rootEntry ? null : parent.name().schema(), rootEntry ? null : parent.name().table(),
                                 rootEntry ? null : parent.pk(), rootEntry ? null : json(Search.columnNames(parent)),
                                 rootEntry ? null : json(Search.keyValues(parentKey)),
@@ -229,6 +246,9 @@ public final class Main {
                     UnaryOperator<Search.Name> mapDestination = table -> destinationName(config, table);
                     writeDeletes(delete, deletes, parentsByChild, log, mapDestination, review);
                     search.ddl(disable, restore, mapDestination, review);
+                    if (sdoMode == SdoMode.ONLY) {
+                        log.line("SDO_ONLY registros_exportados=" + deletes.size());
+                    }
                 }
             }
             log.line("FIM registros=%d vinculos=%d profundidade_maxima=%d"

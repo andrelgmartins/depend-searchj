@@ -92,6 +92,7 @@ Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h0
 | Arquivo | Conteúdo |
 |---|---|
 | `DEPENDENCIAS__*.csv` | A primeira linha de dados é a raiz, com profundidade `0` e campos de pai e FK vazios. As demais representam vínculos distintos pai-FK-filho, com as duas PKs, profundidade, `SELECT` e `INSERT`, inclusive para chaves já ocupadas. `status_destino` registra `AUSENTE` ou `PK_EXISTENTE` para registros verificados e fica vazio nos demais. CSV UTF-8 com BOM, separado por ponto e vírgula. Os valores das chaves são listas JSON de textos em ordem da PK. |
+| `CHAVES_SDO__*.csv` | Apenas com `--sdo-only`. Uma linha por INSERT do script completo, com `tabela` no formato `ESQUEMA.TABELA` usado no script, `colunas_chave` e `valores_chave` como listas JSON em ordem da PK. O arquivo contém apenas essas três colunas e fica com o cabeçalho quando não há INSERTs. CSV UTF-8 com BOM, separado por ponto e vírgula. |
 | `INSERTS__*.sql` | Lote completo, com um comando por registro distinto com INSERT disponível, incluindo a raiz e as chaves já ocupadas. Preserva os IDs da origem. Um CLOB com conteúdo usa um bloco PL/SQL. |
 | `INSERTS_PARCIAL__*.sql` | Com `--verify-target`, contém apenas os INSERTs cujas PKs estavam ausentes no momento da consulta. |
 | `DELETES__*.sql` | Um DELETE por PK completa do lote de `INSERTS__*.sql`, incluindo a raiz e as chaves já ocupadas. Coloca filhos antes dos pais conforme os vínculos exportados e sinaliza ciclos. O arquivo não inclui `COMMIT`. |
@@ -117,6 +118,10 @@ Para executar um `SELECT` copiado do CSV em SQL*Plus ou SQLcl, use as configura�
 Para `MDSYS.SDO_GEOMETRY`, o `SELECT` do CSV devolve a coluna com o mesmo nome como um `CLOB` no formato JSON do Oracle Spatial, gerado por `SDO_UTIL.TO_JSON`. O `INSERT` incorpora esse JSON em um `CLOB` temporário e o converte de volta para `SDO_GEOMETRY` com `SDO_UTIL.FROM_JSON`. A mesma conversão vale para a raiz e para os dependentes. Um valor de geometria nulo permanece `NULL`. A conversão do Oracle pode arredondar coordenadas com alta precisão decimal.
 
 A exportação de geometrias vem habilitada por padrão. Passe `--sdo` para habilitá-la explicitamente ou `--no-sdo` para omitir as colunas `SDO_GEOMETRY`. A opção vale para todas as raízes da chamada. Com `--no-sdo`, a busca continua pelas mesmas dependências e o log registra as colunas omitidas como `COLUNA_SDO_IGNORADA`. O `SELECT` do CSV e o script de carga omitem essas colunas. Se uma geometria for obrigatória e não tiver valor padrão, o registro fica com `INSERT_PENDENTE` e a travessia continua.
+
+Use `--sdo-only` para gerar os INSERTs e DELETEs somente para tabelas com pelo menos uma coluna `MDSYS.SDO_GEOMETRY`. O filtro é por tabela e inclui registros cuja geometria é nula. Cada INSERT gerável mantém as demais colunas da linha que o programa já exporta. A opção funciona em Java e Python e é mutuamente exclusiva com `--sdo` e `--no-sdo`.
+
+A travessia e o CSV continuam mostrando a raiz e todos os vínculos encontrados. Nas tabelas sem geometria, o CSV mantém o `SELECT` e deixa `sql_insert` e `status_destino` vazios. Com `--verify-target`, o script parcial verifica apenas as chaves com INSERT gerado. Os scripts de FK acompanham as tabelas incluídas na carga. Registros de tabelas excluídas que sejam referenciados pela carga precisam existir no destino. O log informa quantos registros foram exportados em `SDO_ONLY`.
 
 O gerador também suporta CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de outro tipo sem suporte, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
 
