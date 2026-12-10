@@ -78,6 +78,8 @@ public final class Main {
                 throw new IllegalArgumentException(USAGE);
             }
             Config config = Config.read(options.get("--config"), options.get("--output"), verifyTarget);
+            var transforms = sdoMode == SdoMode.EXCLUDE ? Map.<Search.Name, Transform>of()
+                    : Transform.read(options.get("--config").toAbsolutePath().resolveSibling(Transform.FILENAME));
             List<Config.Root> roots = Config.readRoots(options.get("--root"), config.source().schema());
             var console = System.console();
             if (console == null) {
@@ -89,7 +91,8 @@ public final class Main {
                  var target = config.target() == null ? null
                          : new OracleSession(Oracle.connect(config, config.target(), console, "destino"),
                                  "destino", config.heartbeatSeconds())) {
-                status = runBatch(config, roots, connection, target, sdoMode == null ? SdoMode.INCLUDE : sdoMode);
+                status = runBatch(config, roots, connection, target, sdoMode == null ? SdoMode.INCLUDE : sdoMode,
+                        transforms);
             }
             ConsoleBeep.batchCompleted();
             if (status != 0) {
@@ -102,14 +105,15 @@ public final class Main {
     }
 
     private static int runBatch(Config config, List<Config.Root> roots, OracleSession connection, OracleSession target,
-                                SdoMode sdoMode) {
+                                SdoMode sdoMode, Map<Search.Name, Transform> transforms) {
         int failures = 0;
         for (int i = 0; i < roots.size(); i++) {
             Config.Root root = roots.get(i);
             String prefix = roots.size() > 1
                     ? "[%d/%d] %s.%s ".formatted(i + 1, roots.size(), root.schema(), root.table()) : "";
             try {
-                System.out.println(prefix + "Saída: " + run(config, root, connection, target, sdoMode).toAbsolutePath());
+                Path output = run(config, root, connection, target, sdoMode, transforms);
+                System.out.println(prefix + "Saída: " + output.toAbsolutePath());
             } catch (Exception error) {
                 failures++;
                 System.err.println(prefix + "Erro: " + error.getMessage());
@@ -123,7 +127,7 @@ public final class Main {
     }
 
     private static Path run(Config config, Config.Root request, OracleSession connection, OracleSession targetConnection,
-                            SdoMode sdoMode) throws Exception {
+                            SdoMode sdoMode, Map<Search.Name, Transform> transforms) throws Exception {
         var name = new Search.Name(request.schema(), request.table());
         boolean sdo = sdoMode != SdoMode.EXCLUDE;
         Files.createDirectories(config.output());
@@ -172,6 +176,7 @@ public final class Main {
                      var sdoKeys = sdoMode == SdoMode.ONLY ? new Csv(file(staging, "CHAVES_SDO", stamp, "csv")) : null;
                      var sdoTables = sdo ? new Csv(file(staging, "TABELAS_SDO", stamp, "csv")) : null;
                      var sdoLoad = sdo ? script(file(staging, "INSERTS_SELECT_SDO", stamp, "sql")) : null;
+                     var transformLoad = new TransformOutput(file(staging, Transform.PREFIX, stamp, "sql"), log);
                      var load = script(file(staging, "INSERTS", stamp, "sql"));
                      var delete = script(file(staging, "DELETES", stamp, "sql"));
                      var partial = target == null ? null : script(file(staging, "INSERTS_PARCIAL", stamp, "sql"));
@@ -239,6 +244,10 @@ public final class Main {
                                 String command = sdoInsertSelect(child, targetName, keyPredicate);
                                 sdoLoad.write(command + "\n\n");
                                 review.record("INSERTS_SELECT_SDO", targetName, command);
+                            }
+                            Transform mapping = transforms.get(child.name());
+                            if (mapping != null) {
+                                transformLoad.write(mapping, child, keyPredicate, childValues);
                             }
                             deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE " + keyPredicate + ";");
                             if (target != null) {
@@ -359,6 +368,44 @@ public final class Main {
                 output.write("-- " + lines.next() + "\n");
             }
             output.write("\n");
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (output != null) {
+                output.close();
+            }
+        }
+    }
+
+    private static final class TransformOutput implements AutoCloseable {
+        private final Path path;
+        private final Search.Log log;
+        private final Set<Search.Name> invalid = new HashSet<>();
+        private BufferedWriter output;
+
+        TransformOutput(Path path, Search.Log log) {
+            this.path = path;
+            this.log = log;
+        }
+
+        void write(Transform mapping, Search.Table table, String keyPredicate, String keyValues) throws IOException {
+            if (invalid.contains(table.name())) {
+                return;
+            }
+            String command;
+            try {
+                command = mapping.insertSelect(table, keyPredicate, keyValues);
+            } catch (IllegalArgumentException error) {
+                log.line("ERRO MAPEAMENTO_TRANSFORM " + table.name().sql() + " motivo=" + error.getMessage());
+                invalid.add(table.name());
+                return;
+            }
+            if (output == null) {
+                output = script(path);
+                output.write(Transform.HEADER);
+            }
+            output.write(command + "\n\n");
         }
 
         @Override

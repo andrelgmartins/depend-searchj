@@ -95,6 +95,7 @@ Cada busca cria uma pasta com timestamp, esquema e tabela, como `2026-11-30_18h0
 | `CHAVES_SDO__*.csv` | Apenas com `--sdo-only`. Uma linha por INSERT do script completo, com `tabela` no formato `ESQUEMA.TABELA` usado no script, `colunas_chave` e `valores_chave` como listas JSON em ordem da PK. O arquivo contém apenas essas três colunas e fica com o cabeçalho quando não há INSERTs. CSV UTF-8 com BOM, separado por ponto e vírgula. |
 | `TABELAS_SDO__*.csv` | Com geometrias habilitadas. Lista cada tabela SDO encontrada na busca uma vez, com `esquema_origem`, `tabela` e `esquema_destino`. Inclui tabelas com INSERT pendente. CSV UTF-8 com BOM, separado por ponto e vírgula. |
 | `INSERTS_SELECT_SDO__*.sql` | Com geometrias habilitadas. Carga alternativa para as linhas de tabelas SDO do script completo. Usa `INSERT ... SELECT`, com a PK completa, a mesma lista de colunas e leitura direta do tipo `SDO_GEOMETRY` da tabela importada. |
+| `INSERT_SELECT_TRANSFORM__*.sql` | Com geometrias habilitadas e linhas de tabelas mapeadas para a carga. Usa `INSERT ... SELECT` para carregar a tabela de destino indicada no mapeamento e reprojetar as geometrias para o SRID `1000306`. |
 | `INSERTS__*.sql` | Lote completo, com um comando por registro distinto com INSERT disponível, incluindo a raiz e as chaves já ocupadas. Preserva os IDs da origem. Um CLOB com conteúdo usa um bloco PL/SQL. |
 | `INSERTS_PARCIAL__*.sql` | Com `--verify-target`, contém apenas os INSERTs cujas PKs estavam ausentes no momento da consulta. |
 | `DELETES__*.sql` | Um DELETE por PK completa do lote de `INSERTS__*.sql`, incluindo a raiz e as chaves já ocupadas. Coloca filhos antes dos pais conforme os vínculos exportados e sinaliza ciclos. O arquivo não inclui `COMMIT`. |
@@ -126,6 +127,25 @@ Use `--sdo-only` para gerar os INSERTs e DELETEs somente para tabelas com pelo m
 A travessia e o CSV continuam mostrando a raiz e todos os vínculos encontrados. Nas tabelas sem geometria, o CSV mantém o `SELECT` e deixa `sql_insert` e `status_destino` vazios. Com `--verify-target`, o script parcial verifica apenas as chaves com INSERT gerado. Os scripts de FK acompanham as tabelas incluídas na carga. Registros de tabelas excluídas que sejam referenciados pela carga precisam existir no destino. O log informa quantos registros foram exportados em `SDO_ONLY`.
 
 Use `TABELAS_SDO__*.csv` para solicitar a exportação e a importação das tabelas SDO em um esquema separado no banco de destino. Em `INSERTS_SELECT_SDO__*.sql`, substitua cada marcador como `{{ORIGEM.IDALAB}}` pelo nome do esquema em que as tabelas daquela origem foram importadas. As tabelas que recebem a carga usam os mesmos nomes qualificados de `INSERTS__*.sql`, inclusive o mapeamento com `--verify-target`. Execute o script no banco de destino em substituição aos INSERTs das mesmas linhas. Revise as colisões de PK como no lote completo e confirme que todas as chaves do lote estão na cópia importada.
+
+### Carga espacial com reprojeção
+
+Para gerar também `INSERT_SELECT_TRANSFORM__*.sql`, coloque `mapeamento_transform.json` ao lado do arquivo passado em `--config`. O formato é o mesmo em Java e Python. Inclua um objeto por coluna de geometria a renomear e use nomes de tabela qualificados.
+
+```json
+[
+  {
+    "tab_source": "ORIGEM.TRECHO",
+    "col_source": "SD_ORIGEM",
+    "tab_destination": "DESTINO.TRECHO_NOVO",
+    "col_destination": "SD_DESTINO"
+  }
+]
+```
+
+Em cada tabela mapeada, os IDs mantêm o nome e o `WHERE` usa a PK completa da origem. O tipo `MDSYS.SDO_GEOMETRY` identifica todas as colunas a reprojetar, inclusive as de mesmo nome. O arquivo é criado quando há comandos de tabelas mapeadas. Os nomes mapeados valem apenas para esse arquivo.
+
+Substitua os marcadores `{{ORIGEM.ESQUEMA}}` pelos esquemas das tabelas importadas e execute o arquivo no banco de destino em substituição aos INSERTs das mesmas linhas. O SRID `1000306` precisa estar cadastrado nesse banco. O script preserva geometrias nulas e geometrias que já estão no SRID de destino. Para uma geometria preenchida com `SDO_SRID` nulo, o script registra tabela, chave e colunas na saída do SQL*Plus ou SQLcl, pula o registro e segue a carga.
 
 O gerador também suporta CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de outro tipo sem suporte, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
 

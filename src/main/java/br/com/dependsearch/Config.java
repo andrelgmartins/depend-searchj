@@ -146,7 +146,7 @@ record Config(Endpoint source, Endpoint target, Path output, int batchSize, Stri
                 text(source, "service_name", null));
     }
 
-    private static String text(JsonNode parent, String name, String fallback) {
+    static String text(JsonNode parent, String name, String fallback) {
         JsonNode value = parent.path(name);
         if (value.isMissingNode() && fallback != null) {
             return fallback;
@@ -157,7 +157,7 @@ record Config(Endpoint source, Endpoint target, Path output, int batchSize, Stri
         return value.asText().strip();
     }
 
-    private static String normalize(String value) {
+    static String normalize(String value) {
         return identifier(value.strip().toUpperCase(Locale.ROOT));
     }
 
