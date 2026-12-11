@@ -247,7 +247,7 @@ public final class Main {
                             }
                             Transform mapping = transforms.get(child.name());
                             if (mapping != null) {
-                                transformLoad.write(mapping, child, keyPredicate, childValues);
+                                transformLoad.write(mapping, child, keyPredicate);
                             }
                             deletes.put(node, "DELETE FROM " + targetName.sql() + " WHERE " + keyPredicate + ";");
                             if (target != null) {
@@ -389,13 +389,13 @@ public final class Main {
             this.log = log;
         }
 
-        void write(Transform mapping, Search.Table table, String keyPredicate, String keyValues) throws IOException {
+        void write(Transform mapping, Search.Table table, String keyPredicate) throws IOException {
             if (invalid.contains(table.name())) {
                 return;
             }
             String command;
             try {
-                command = mapping.insertSelect(table, keyPredicate, keyValues);
+                command = mapping.insertSelect(table, keyPredicate);
             } catch (IllegalArgumentException error) {
                 log.line("ERRO MAPEAMENTO_TRANSFORM " + table.name().sql() + " motivo=" + error.getMessage());
                 invalid.add(table.name());

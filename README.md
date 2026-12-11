@@ -145,7 +145,7 @@ Para gerar também `INSERT_SELECT_TRANSFORM__*.sql`, coloque `mapeamento_transfo
 
 Em cada tabela mapeada, os IDs mantêm o nome e o `WHERE` usa a PK completa da origem. O tipo `MDSYS.SDO_GEOMETRY` identifica todas as colunas a reprojetar, inclusive as de mesmo nome. O arquivo é criado quando há comandos de tabelas mapeadas. Os nomes mapeados valem apenas para esse arquivo.
 
-Substitua os marcadores `{{ORIGEM.ESQUEMA}}` pelos esquemas das tabelas importadas e execute o arquivo no banco de destino em substituição aos INSERTs das mesmas linhas. O SRID `1000306` precisa estar cadastrado nesse banco. O script preserva geometrias nulas e geometrias que já estão no SRID de destino. Para uma geometria preenchida com `SDO_SRID` nulo, o script registra tabela, chave e colunas na saída do SQL*Plus ou SQLcl, pula o registro e segue a carga.
+Substitua os marcadores `{{ORIGEM.ESQUEMA}}` pelos esquemas das tabelas importadas e execute o arquivo no banco de destino em substituição aos INSERTs das mesmas linhas. O SRID `1000306` precisa estar cadastrado nesse banco. O `SELECT` aplica `MDSYS.SDO_CS.TRANSFORM(coluna, 1000306)` diretamente a cada coluna de geometria.
 
 O gerador também suporta CLOB, RAW, DATE e TIMESTAMP sem fuso. Colunas virtuais são calculadas pelo destino. Para uma coluna de outro tipo sem suporte, o log registra `COLUNA_SEM_SUPORTE` e o `INSERT` omite a coluna se ela aceitar nulo ou tiver valor padrão. A carga usa o valor padrão do destino, ou nulo na ausência dele.
 

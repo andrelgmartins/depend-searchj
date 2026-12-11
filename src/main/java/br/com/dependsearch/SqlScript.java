@@ -192,7 +192,7 @@ final class SqlScript {
         return codePoint <= 0xFFFF ? 3 : 4;
     }
 
-    static String characterText(String value) throws IOException {
+    private static String characterText(String value) throws IOException {
         var parts = new ArrayList<String>();
         textParts(value, parts::add);
         return parts.isEmpty() ? "NULL" : String.join(CONTINUATION, parts);

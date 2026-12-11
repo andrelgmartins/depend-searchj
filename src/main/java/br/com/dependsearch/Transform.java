@@ -15,9 +15,8 @@ record Transform(Search.Name destination, Map<String, String> columns) {
     static final String FILENAME = "mapeamento_transform.json";
     static final String PREFIX = "INSERT_SELECT_TRANSFORM";
     static final String HEADER = """
-            SET SERVEROUTPUT ON SIZE UNLIMITED
             -- Troque cada {{ORIGEM.ESQUEMA}} pelo esquema em que as tabelas foram importadas.
-            -- Execute no banco de destino. Geometrias sem SRID são registradas na saída do cliente.
+            -- Execute no banco de destino.
 
             """;
 
@@ -63,10 +62,9 @@ record Transform(Search.Name destination, Map<String, String> columns) {
         return new Search.Name(Config.normalize(parts[0]), Config.normalize(parts[1]));
     }
 
-    String insertSelect(Search.Table source, String keyPredicate, String keyValues) throws IOException {
+    String insertSelect(Search.Table source, String keyPredicate) {
         var destinationColumns = new ArrayList<String>();
         var expressions = new ArrayList<String>();
-        var missingColumns = new ArrayList<String>();
         var invalid = new TreeSet<>(columns.keySet());
         for (var column : source.fields()) {
             if (column.virtual() || !Oracle.supportsType(column.type(), true)) {
@@ -76,10 +74,7 @@ record Transform(Search.Name destination, Map<String, String> columns) {
             String field = "src." + name;
             if (Oracle.GEOMETRY_TYPE.equals(column.type())) {
                 invalid.remove(name);
-                String srid = field + ".SDO_SRID";
-                missingColumns.add("CASE WHEN " + field + " IS NOT NULL AND " + srid + " IS NULL THEN ' " + name + "' END");
-                field = "CASE WHEN " + srid + " IS NULL OR " + srid + " = 1000306 THEN " + field + "\n"
-                        + "         ELSE MDSYS.SDO_CS.TRANSFORM(" + field + ", 1000306) END";
+                field = "MDSYS.SDO_CS.TRANSFORM(" + field + ", 1000306)";
             }
             destinationColumns.add(columns.getOrDefault(name, name));
             expressions.add(field);
@@ -92,24 +87,9 @@ record Transform(Search.Name destination, Map<String, String> columns) {
             throw new IllegalArgumentException("O mapeamento produz colunas de destino duplicadas.");
         }
 
-        String fromWhere = "FROM {{ORIGEM." + source.name().schema() + "}}." + source.name().table()
-                + " src\nWHERE " + keyPredicate;
-        String missing = String.join(" ||\n        ", missingColumns);
-        String message = SqlScript.characterText("ERRO SRID_NULO " + source.name().sql()
-                + " pk=" + keyValues + " colunas=");
-        return "BEGIN\n"
-                + "  INSERT INTO " + destination.sql() + " (\n    " + String.join(",\n    ", destinationColumns) + "\n  )\n"
-                + "  SELECT\n    " + String.join(",\n    ", expressions) + "\n"
-                + "  " + fromWhere + "\n"
-                + "    AND (" + missing + ") IS NULL;\n"
-                + "  IF SQL%ROWCOUNT = 0 THEN\n"
-                + "    FOR skipped IN (SELECT " + missing + " AS columns_missing\n"
-                + "    " + fromWhere + ") LOOP\n"
-                + "      IF skipped.columns_missing IS NOT NULL THEN\n"
-                + "        DBMS_OUTPUT.PUT_LINE(" + message + " || LTRIM(skipped.columns_missing));\n"
-                + "      END IF;\n"
-                + "    END LOOP;\n"
-                + "  END IF;\n"
-                + "END;\n/";
+        return "INSERT INTO " + destination.sql() + " (\n    " + String.join(",\n    ", destinationColumns) + "\n)\n"
+                + "SELECT\n    " + String.join(",\n    ", expressions) + "\n"
+                + "FROM {{ORIGEM." + source.name().schema() + "}}." + source.name().table() + " src\n"
+                + "WHERE " + keyPredicate + ";";
     }
 }
